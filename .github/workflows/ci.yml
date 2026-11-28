@@ -716,21 +716,33 @@ jobs:
           set -euo pipefail
           OPT="$RUNNER_TEMP/loom-optimized.wasm"
           log="$RUNNER_TEMP/self-opt.log"
-          ./loom-bin/loom optimize ./loom-wasm/loom.wasm -o "$OPT" > "$log"
-          # Not vacuous: every core module, tables included, was optimized.
+          # --allow-growth: the component grows under optimization, and without
+          # it the #555 size gate writes the input, so this step would compare
+          # loom.wasm with itself.
+          ./loom-bin/loom optimize ./loom-wasm/loom.wasm -o "$OPT" --allow-growth > "$log"
+          # Not vacuous: every core module, tables included, was optimized,
+          # and the optimized component is not the input.
           grep -E "Core modules: [0-9]+ found, [0-9]+ optimized, 0 skipped, 0 failed" "$log" \
             || { echo "::error::a core module of loom.wasm was not optimized"; tail -20 "$log"; exit 1; }
+          ! cmp -s ./loom-wasm/loom.wasm "$OPT" \
+            || { echo "::error::the optimized loom.wasm is the input unchanged"; exit 1; }
+          # Resolve wasmtime here: the varve shim needs varve.toml above the
+          # working directory, and the runs below happen outside the checkout.
+          WASMTIME=$("$VARVE_INSTALL_DIR/varve" which wasmtime | head -1)
           w="$RUNNER_TEMP/self-opt-run"; mkdir -p "$w"
           cp tests/corpus/*.wasm loom-core/tests/fixtures/issue254-records-fused.wasm \
              loom-core/tests/fixtures/table-*.wasm "$w/"
           cd "$w"
           ORIG="$GITHUB_WORKSPACE/loom-wasm/loom.wasm"
-          run() { wasmtime run -S cli-exit-with-code=y --dir . "$OPT" "$@"; }
-          ref() { wasmtime run -S cli-exit-with-code=y --dir . "$ORIG" "$@"; }
+          run() { "$WASMTIME" run -S cli-exit-with-code=y --dir . "$OPT" "$@"; }
+          ref() { "$WASMTIME" run -S cli-exit-with-code=y --dir . "$ORIG" "$@"; }
           n=0
           for f in *.wasm; do
             rc_r=0; ref optimize "$f" -o ref.out > /dev/null 2>&1 || rc_r=$?
             rc_w=0; run optimize "$f" -o wasm.out > /dev/null 2>&1 || rc_w=$?
+            # Every input here optimizes; two runs that both fail would
+            # otherwise agree and compare nothing.
+            [ "$rc_r" = 0 ] || { echo "::error::$f: loom.wasm itself exited $rc_r"; exit 1; }
             [ "$rc_r" = "$rc_w" ] || { echo "::error::$f: loom.wasm exit $rc_r, optimized loom.wasm exit $rc_w"; exit 1; }
             cmp ref.out wasm.out || { echo "::error::$f: optimized loom.wasm output differs from loom.wasm"; exit 1; }
             # Informational: how often the Z3 build and the no-Z3 build disagree.
