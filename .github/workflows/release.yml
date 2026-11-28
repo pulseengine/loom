@@ -359,8 +359,12 @@ jobs:
       # is generated *before* SHA256SUMS so its digest is captured in
       # the checksum manifest; the cosign signature over SHA256SUMS.txt
       # transitively covers the SBOM.
-      - name: Install cargo-cyclonedx
-        run: cargo install --locked cargo-cyclonedx
+      # Job-local install, called by absolute path (not through `cargo`, which
+      # looks in $CARGO_HOME/bin first).
+      - name: Install cargo-cyclonedx into the job root
+        run: |
+          cargo install --locked --root "$RUNNER_TEMP/cargo-cyclonedx" cargo-cyclonedx
+          echo "CARGO_CYCLONEDX=$RUNNER_TEMP/cargo-cyclonedx/bin/cargo-cyclonedx" >> "$GITHUB_ENV"
 
       - name: Generate toolchain SBOM (CycloneDX)
         env:
@@ -372,7 +376,7 @@ jobs:
           # cargo-cyclonedx doesn't proxy cargo's `-p` package-selection
           # flag; target loom-cli's manifest directly. The generated
           # SBOM lands next to that Cargo.toml.
-          cargo cyclonedx \
+          "$CARGO_CYCLONEDX" cyclonedx \
             --manifest-path loom-cli/Cargo.toml \
             --format json \
             --spec-version 1.5

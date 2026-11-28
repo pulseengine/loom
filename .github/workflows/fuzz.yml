@@ -57,8 +57,13 @@ jobs:
           toolchain: nightly-2026-11-20
           components: llvm-tools-preview
 
-      - name: Install cargo-fuzz
-        run: cargo install --locked cargo-fuzz
+      # Job-local install, called by absolute path: cargo looks for subcommands
+      # in $CARGO_HOME/bin first, so `cargo fuzz` could run whatever an earlier
+      # job left in the self-hosted runner's shared ~/.cargo/bin.
+      - name: Install cargo-fuzz into the job root
+        run: |
+          cargo install --locked --root "$RUNNER_TEMP/cargo-fuzz" cargo-fuzz
+          echo "CARGO_FUZZ=$RUNNER_TEMP/cargo-fuzz/bin/cargo-fuzz" >> "$GITHUB_ENV"
 
       - name: Cache cargo registry
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -77,7 +82,9 @@ jobs:
 
       - name: Build fuzz targets
         working-directory: fuzz
-        run: cargo +nightly-2026-11-20 fuzz build --target "$FUZZ_TRIPLE"
+        env:
+          RUSTUP_TOOLCHAIN: nightly-2026-11-20
+        run: '"$CARGO_FUZZ" fuzz build --target "$FUZZ_TRIPLE"'
 
       - name: Differential oracle self-test (negative control)
         if: matrix.target == 'fuzz_differential'
@@ -98,7 +105,7 @@ jobs:
           # headroom so it never races the fuzzer's own time limit.
           # libFuzzer requires every corpus dir to exist; corpus/ is gitignored.
           mkdir -p corpus/${{ matrix.target }}
-          timeout $((FUZZ_DURATION + 120))s cargo +nightly-2026-11-20 fuzz run --target "$FUZZ_TRIPLE" ${{ matrix.target }} corpus/${{ matrix.target }} seeds -- \
+          RUSTUP_TOOLCHAIN=nightly-2026-11-20 timeout $((FUZZ_DURATION + 120))s "$CARGO_FUZZ" fuzz run --target "$FUZZ_TRIPLE" ${{ matrix.target }} corpus/${{ matrix.target }} seeds -- \
             -max_total_time=${FUZZ_DURATION} \
             -dict=dictionaries/wasm.dict
 
