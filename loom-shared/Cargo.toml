@@ -22,7 +22,7 @@ thiserror = { workspace = true }
 
 # Z3 verification (optional, feature-gated for Synth/Loom Pro)
 # Upstream z3 from crates.io
-z3 = { version = "0.22", optional = true }
+z3 = { version = "0.25", optional = true }
 
 [build-dependencies]
 cranelift-isle = { workspace = true }

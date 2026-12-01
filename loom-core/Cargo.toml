@@ -85,7 +85,7 @@ default = ["verification"]
 verification = ["z3", "ordeal"]
 
 [dependencies.z3]
-version = "0.22"
+version = "0.25"
 optional = true
 features = ["vendored"]
 
