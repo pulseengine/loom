@@ -26,6 +26,30 @@ artifacts:
         target: SC-10
       - type: constraint-satisfies
         target: SC-13
+      - type: constraint-satisfies
+        target: CC-10
+      - type: constraint-satisfies
+        target: CC-11
+      - type: constraint-satisfies
+        target: CC-13
+      - type: constraint-satisfies
+        target: CC-14
+      - type: constraint-satisfies
+        target: CC-15
+      - type: constraint-satisfies
+        target: CC-16
+      - type: constraint-satisfies
+        target: CC-3
+      - type: constraint-satisfies
+        target: CC-4
+      - type: constraint-satisfies
+        target: CC-5
+      - type: constraint-satisfies
+        target: CC-6
+      - type: constraint-satisfies
+        target: CC-7
+      - type: constraint-satisfies
+        target: CC-9
 
   - id: REQ-2
     type: requirement
@@ -56,6 +80,8 @@ artifacts:
     links:
       - type: mitigates
         target: SC-10
+      - type: constraint-satisfies
+        target: SC-10
 
   - id: REQ-4
     type: requirement
@@ -69,6 +95,8 @@ artifacts:
       category: constraint
     links:
       - type: mitigates
+        target: SC-4
+      - type: constraint-satisfies
         target: SC-4
 
   - id: REQ-5
@@ -94,6 +122,16 @@ artifacts:
         target: SC-7
       - type: constraint-satisfies
         target: SC-8
+      - type: constraint-satisfies
+        target: CC-10
+      - type: constraint-satisfies
+        target: CC-12
+      - type: constraint-satisfies
+        target: CC-14
+      - type: constraint-satisfies
+        target: CC-16
+      - type: constraint-satisfies
+        target: CC-8
 
   # ============================================================================
   # Verification requirements
@@ -118,6 +156,12 @@ artifacts:
         target: SC-11
       - type: constraint-satisfies
         target: SC-17
+      - type: constraint-satisfies
+        target: CC-19
+      - type: constraint-satisfies
+        target: CC-20
+      - type: constraint-satisfies
+        target: CC-3
 
   - id: REQ-7
     type: requirement
@@ -130,6 +174,9 @@ artifacts:
     fields:
       priority: should
       category: non-functional
+    links:
+      - type: constraint-satisfies
+        target: SC-1
 
   - id: REQ-8
     type: requirement
@@ -145,6 +192,9 @@ artifacts:
     fields:
       priority: must
       category: non-functional
+    links:
+      - type: constraint-satisfies
+        target: SC-1
 
   # ============================================================================
   # Functional requirements
@@ -167,6 +217,10 @@ artifacts:
         target: SC-9
       - type: constraint-satisfies
         target: SC-18
+      - type: constraint-satisfies
+        target: CC-1
+      - type: constraint-satisfies
+        target: CC-2
 
   - id: REQ-10
     type: requirement
@@ -200,6 +254,8 @@ artifacts:
     links:
       - type: mitigates
         target: SC-12
+      - type: constraint-satisfies
+        target: SC-12
 
   - id: REQ-12
     type: requirement
@@ -218,6 +274,10 @@ artifacts:
         target: SC-3
       - type: constraint-satisfies
         target: SC-14
+      - type: constraint-satisfies
+        target: CC-21
+      - type: constraint-satisfies
+        target: CC-22
 
   - id: REQ-13
     type: requirement
@@ -235,6 +295,10 @@ artifacts:
         target: SC-3
       - type: constraint-satisfies
         target: SC-16
+      - type: constraint-satisfies
+        target: CC-17
+      - type: constraint-satisfies
+        target: CC-18
 
   - id: REQ-14
     type: requirement
@@ -262,6 +326,11 @@ artifacts:
     fields:
       priority: must
       category: non-functional
+    links:
+      - type: constraint-satisfies
+        target: SC-1
+      - type: constraint-satisfies
+        target: SC-9
 
   - id: REQ-16
     type: requirement
@@ -274,6 +343,11 @@ artifacts:
     fields:
       priority: should
       category: non-functional
+    links:
+      - type: constraint-satisfies
+        target: SC-9
+      - type: constraint-satisfies
+        target: SC-10
 
   # ============================================================================
   # Toolchain integration requirements
@@ -296,6 +370,10 @@ artifacts:
         target: SC-12
       - type: constraint-satisfies
         target: SC-15
+      - type: constraint-satisfies
+        target: CC-23
+      - type: constraint-satisfies
+        target: CC-24
 
   - id: REQ-18
     type: requirement
@@ -307,3 +385,6 @@ artifacts:
     fields:
       priority: should
       category: functional
+    links:
+      - type: derives-from
+        target: REQ-8
