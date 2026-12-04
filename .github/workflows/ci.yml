@@ -22,8 +22,9 @@ jobs:
   # or empty diff, or any changed file that is not a `.md`/LICENSE file runs
   # everything. A `.md` whose basename appears in any `.rs` file also counts as
   # code — loom-cli/tests/verify_subcommand.rs reads
-  # docs/analysis/synth-architecture.md at test time. rivet-validate is not
-  # gated: it validates artifact content and must run on every PR.
+  # docs/analysis/synth-architecture.md at test time. The rivet
+  # validation job lives in verification-gate.yml, which also runs in the merge
+  # queue.
   # Gated jobs use `!cancelled() && code != 'false'`, so a FAILED detector runs
   # them (empty output) rather than skipping them as GitHub's implicit
   # success() would.
@@ -62,50 +63,6 @@ jobs:
           done <<< "$changed"
           echo "code=false" >> "$GITHUB_OUTPUT"
           echo "→ docs-only change; skipping the compile/test suite"
-
-  rivet-validate:
-    name: Rivet Artifact Traceability
-    # Routes fork PRs to GitHub-hosted runners by default. This is NOT a security
-    # boundary: a fork PR can edit this file. Isolation is enforced by the org's
-    # smithy runner-group policy and fork-PR approval (pulseengine/warte#35).
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
-      # rivet comes from the varve layer pinned in varve.toml, installed into a
-      # job-local root and run by absolute path. `cargo install` into the
-      # self-hosted runner's shared ~/.cargo/bin depended on what earlier jobs
-      # left there: a v0.3.1 pin once validated with a newer binary that was
-      # already installed, and on #563 the install failed with "binary `rivet`
-      # already exists in destination". Not ~/.varve either: another
-      # repository's newer layer leaves an anti-rollback mark that refuses this
-      # pin (ordeal#322). RUNNER_TEMP is emptied after every job.
-      - name: A fresh varve root for this job
-        run: |
-          echo "VARVE_ROOT=$RUNNER_TEMP/varve" >> "$GITHUB_ENV"
-          echo "VARVE_INSTALL_DIR=$RUNNER_TEMP/varve/bin" >> "$GITHUB_ENV"
-      - name: Install varve (cosign-verified) and the pinned layer
-        env:
-          VARVE_VERSION: v0.47.0
-        run: bash scripts/install-varve.sh
-      - name: rivet from the pinned layer
-        run: |
-          set -euo pipefail
-          rivet=$("$VARVE_INSTALL_DIR/varve" which rivet | head -1)
-          case "$rivet" in "$VARVE_ROOT"/*) ;; *) echo "::error::rivet resolved outside the job root: $rivet"; exit 1;; esac
-          "$VARVE_INSTALL_DIR/varve" which rivet
-          "$rivet" --version
-          echo "RIVET=$rivet" >> "$GITHUB_ENV"
-      - name: Validate artifacts
-        # No `|| echo` fallback (#426). rivet#129, which it cited, is closed.
-        # `rivet validate` exits 0 on a pass with warnings and 1 only on an
-        # error, so the fallback hid nothing but real failures, such as an
-        # artifact file that no longer parses.
-        run: '"$RIVET" validate'
-      - name: Check traceability coverage
-        run: '"$RIVET" coverage'
-      - name: Artifact statistics
-        run: '"$RIVET" stats'
 
   lockfiles:
     name: Lockfiles committed, current and audited
