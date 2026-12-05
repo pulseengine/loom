@@ -20,7 +20,7 @@ wasmparser = { version = "0.261" }
 # Same requirement (50.0) as loom-core and loom-testing; fuzz/Cargo.lock is
 # committed and is the actual pin. Minimal feature set: no `cache` (it pulls
 # the zstd crates that carry RUSTSEC advisories, see loom-core/Cargo.toml).
-wasmtime = { version = "50.0", default-features = false, features = [
+wasmtime = { version = "51.0.1", default-features = false, features = [
     "cranelift",
     "runtime",
     "std",
