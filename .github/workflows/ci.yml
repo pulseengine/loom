@@ -60,6 +60,10 @@ jobs:
             if git grep -qF -- "$(basename "$f")" -- '*.rs'; then
               run_all "$f is referenced from Rust source"
             fi
+            # loom#567: a page quoting a checked snippet is tested by the build.
+            if [ -f "$f" ] && grep -qE '^<!-- snippet:' "$f"; then
+              run_all "$f quotes a checked snippet"
+            fi
           done <<< "$changed"
           echo "code=false" >> "$GITHUB_OUTPUT"
           echo "→ docs-only change; skipping the compile/test suite"
@@ -637,6 +641,18 @@ jobs:
           path: ./loom-wasm
       - name: Make binary executable
         run: chmod +x ./loom-bin/loom
+      # loom#567: the docs show `loom optimize` with its output. This runs the
+      # shown command on the snippet input and fails when the output, the
+      # optimized module or a page quoting either differs from what is recorded
+      # (scripts/check-snippets.sh; wasm-tools is the pinned layer's).
+      - name: Documentation snippets match loom's output
+        run: |
+          set -euo pipefail
+          bash scripts/check-snippets.sh ./loom-bin/loom
+          # The release attaches this file; build it here so a page the
+          # inventory cannot describe fails on the PR, not at release time.
+          bash scripts/docs-inventory.sh "$(./loom-bin/loom --version | awk '{print $2}')" "$RUNNER_TEMP/docs-inventory.json"
+          jq -e '.schema == "docs-inventory.v1" and (.pages | length) > 0' "$RUNNER_TEMP/docs-inventory.json"
       - name: Test self-optimization
         run: |
           echo "Testing LOOM self-optimization (dogfooding)..."

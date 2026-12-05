@@ -2278,3 +2278,29 @@ artifacts:
     links:
       - type: verifies
         target: REQ-15
+
+  - id: TEST-567-TESTED-DOCS-SNIPPETS
+    type: feature
+    title: every command a docs page shows is run in CI and its recorded output checked (#567)
+    description: >
+      docs/how-to/optimize.md shows `loom optimize c.wasm -o c.loom.wasm` and its
+      output. scripts/check-snippets.sh runs each snippet under docs/snippets/
+      in an empty directory with the build job's native loom and fails on a
+      non-zero exit, on output that differs from expected.txt after the three
+      declared normalisations (version, parse duration, optimization time), on
+      an optimized module whose wasm-tools print differs from c.loom.wat, and on
+      a page block quoting a snippet that differs from it. A pull request that
+      edits a page quoting a snippet runs the full suite. Each release attaches
+      docs-inventory.json (docs-inventory.v1), written before SHA256SUMS.txt so
+      the cosign signature covers it.
+    fields:
+      acceptance-criteria:
+        - "Given the unchanged tree, scripts/check-snippets.sh exits 0 in the self-optimization job"
+        - "Given a changed expected line, optimized module, input, page command block or page output block, a loom that exits 0 printing nothing, or no snippets, it exits non-zero"
+        - "Given a release, docs-inventory.json is listed in SHA256SUMS.txt"
+    status: implemented
+    release: v1.6.0
+    tags: [docs, release-engineering, evidence]
+    links:
+      - type: verifies
+        target: REQ-3

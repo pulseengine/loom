@@ -1,0 +1,31 @@
+🔧 LOOM Optimizer v<version>
+Input: c.wasm
+📦 Parsing WASM binary format...
+✓ Parsed in <duration>
+⚡ Optimizing...
+  Running: directize
+  Running: inline
+  Running: forward-carrier
+  Running: dce-functions
+  Running: precompute
+  Running: constant-folding
+  Running: canonicalize
+  Running: egraph
+  Running: peephole-synth
+  Running: cse
+  Running: advanced
+  Running: branches
+  Running: dce
+  Running: merge-blocks
+  Running: vacuum
+  Running: simplify-locals
+  Running: dead-stores
+  Running: dead-locals
+  Running: vacuum-final
+✓ Optimized in <n> ms
+🔏 Adding transformation attestation...
+✓ Attestation added to custom section
+📦 Encoding to WASM binary...
+✓ Written to: c.loom.wasm
+
+✅ Optimization complete!
