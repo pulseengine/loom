@@ -1993,8 +1993,12 @@ pub mod encode {
     /// `loom optimize` emitted a module that no validator would accept while
     /// printing a success message. A guarantee reachable only from a function
     /// nobody calls is prose, not a guarantee.
+    ///
+    /// It accepts the same features the parser does (custom page sizes
+    /// included, #457), so a module loom can read is not rejected on output.
     pub fn validate_output_bytes(bytes: &[u8]) -> Result<()> {
-        wasmparser::validate(bytes)
+        wasmparser::Validator::new_with_features(crate::parse::wasm_features_with_async())
+            .validate_all(bytes)
             .map(|_| ())
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
@@ -7514,7 +7518,7 @@ pub mod optimize {
         // indicates a pass bug to chase and is expected to be rare — hence the
         // loud diagnostic.
         let optimized_valid = match crate::encode::encode_wasm(module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !optimized_valid {
@@ -7679,7 +7683,7 @@ pub mod optimize {
         // back. A skipped proof must mean "don't transform", never "transform
         // unchecked" (REQ-5).
         let structurally_valid = match crate::encode::encode_wasm(module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !structurally_valid {
@@ -9174,7 +9178,7 @@ pub mod optimize {
         // vacuum pass back to the pre-pass snapshot: a skipped proof must mean
         // "don't transform", never "transform unchecked" (REQ-5).
         let structurally_valid = match crate::encode::encode_wasm(module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !structurally_valid {
@@ -9603,7 +9607,7 @@ pub mod optimize {
         // back. A skipped proof must mean "don't transform", never "transform
         // unchecked" (REQ-5).
         let structurally_valid = match crate::encode::encode_wasm(module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !structurally_valid {
@@ -15166,7 +15170,7 @@ pub mod optimize {
             // inlines proven in earlier iterations (they are in the snapshot).
             if kept_any {
                 let structurally_valid = match crate::encode::encode_wasm(module) {
-                    Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+                    Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
                     Err(_) => false,
                 };
                 if !structurally_valid {
@@ -22733,11 +22737,11 @@ mod tests {
 
         // The gate's detector: encode + authoritative validate.
         let valid_ok = match encode::encode_wasm(&valid) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         let invalid_ok = match encode::encode_wasm(&invalid) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         assert!(valid_ok, "control: the valid module must validate");
@@ -22752,7 +22756,7 @@ mod tests {
         let mut module = invalid.clone();
         let original = valid.clone();
         let structurally_valid = match encode::encode_wasm(&module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !structurally_valid {

@@ -116,6 +116,15 @@ fn page_size_survives_optimize_and_encode() {
     let mut module = parse::parse_wat(FUSED_SHAPE).expect("parse");
     assert_eq!(module.memories[0].page_size_log2, Some(0));
     optimize::optimize_module(&mut module).expect("optimize");
+    // The passes ran: their output validation accepts one-byte pages, so the
+    // fold is kept rather than reverted.
+    assert!(
+        module.functions[0]
+            .instructions
+            .contains(&loom_core::Instruction::I32Const(5)),
+        "2 + 3 is folded: {:?}",
+        module.functions[0].instructions
+    );
     let wasm = encode::encode_wasm(&module).expect("encode");
     validate(&wasm);
     assert_eq!(page_sizes(&wasm), vec![Some(0)]);
