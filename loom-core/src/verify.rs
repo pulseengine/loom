@@ -93,6 +93,11 @@ pub struct VerificationSignatureContext {
     /// model it (32-bit and not shared). Empty when the context was not built
     /// from a module; a single plain memory 0 is then assumed.
     pub memories: Vec<bool>,
+    /// One entry per memory, imports first: log2 of its page size in bytes
+    /// (16 for the default 64 KiB pages, 0 for the custom-page-sizes proposal's
+    /// one-byte pages). Empty when the context was not built from a module; 16
+    /// is then assumed. `memory.size` and `memory.grow` count these pages.
+    pub memory_page_log2: Vec<u32>,
 }
 
 #[cfg(all(test, feature = "verification"))]
@@ -341,6 +346,16 @@ impl VerificationSignatureContext {
             })
             .collect();
         memories.extend(module.memories.iter().map(plain));
+        let log2 = |m: &crate::Memory| m.page_size_log2.unwrap_or(16);
+        let mut memory_page_log2: Vec<u32> = module
+            .imports
+            .iter()
+            .filter_map(|i| match &i.kind {
+                ImportKind::Memory(m) => Some(log2(m)),
+                _ => None,
+            })
+            .collect();
+        memory_page_log2.extend(module.memories.iter().map(log2));
 
         VerificationSignatureContext {
             function_signatures,
@@ -350,6 +365,7 @@ impl VerificationSignatureContext {
             function_bodies,
             global_types,
             memories,
+            memory_page_log2,
         }
     }
 
@@ -3669,6 +3685,7 @@ mod disabled_feature_coverage_tests {
         crate::Module {
             functions,
             memories: vec![],
+            memory_page_log2: vec![],
             tables: vec![],
             globals: vec![],
             types: vec![],
@@ -8804,8 +8821,10 @@ struct AcyclicCx {
     traps: Vec<(Cond, Vec<BV>, Vec<Mem>)>,
     /// Per memory index: whether the executor may access it.
     mem_ok: Vec<bool>,
-    /// Facts every execution satisfies (a 32-bit memory never exceeds 65536
-    /// pages). The obligation is that they imply equivalence.
+    /// Per memory index: log2 of its page size in bytes (16 or 0).
+    page_log2: Vec<u32>,
+    /// Facts every execution satisfies (a 32-bit memory never exceeds 4 GiB:
+    /// 65536 pages of 64 KiB, or 2^32 - 1 one-byte pages). The obligation is that they imply equivalence.
     assumed: Cond,
     /// Callees modelled by body; every other call is opaque. Decided per
     /// callee, never per depth, so a callee is modelled the same way wherever
@@ -8980,22 +8999,122 @@ fn acyclic_trap_if(state: &mut AcyclicState, cx: &mut AcyclicCx, cond: Cond) {
     state.path = state.path.and(&cond.not());
 }
 
-/// The guard under which an access of `bytes` bytes at `addr + offset` is out
-/// of bounds. Computed in 64 bits so neither the sum nor the bound wraps.
+/// The size in bytes of a memory of `pages` pages of `2^log2` bytes, in 64
+/// bits so it does not wrap.
 #[cfg(feature = "verification")]
-fn acyclic_oob(addr: &BV, offset: u32, bytes: u64, pages: &BV) -> Bool {
+fn mem_bytes(pages: &BV, log2: u32) -> BV {
+    pages.zero_ext(32).bvshl(BV::from_u64(log2 as u64, 64))
+}
+
+/// The most pages a 32-bit memory with pages of `2^log2` bytes can have:
+/// 65536 for 64 KiB pages, `u32::MAX` for one-byte pages (wasmparser's
+/// `max_wasm_memory32_pages`).
+#[cfg(feature = "verification")]
+fn max_pages32(log2: u32) -> u64 {
+    ((1u128 << 32) >> log2).min(u32::MAX as u128) as u64
+}
+
+/// Page-size log2 of memory `m` (16 unless the module declares otherwise).
+#[cfg(feature = "verification")]
+fn page_log2(cx: &AcyclicCx, m: usize) -> u32 {
+    log2_at(&cx.page_log2, m)
+}
+
+#[cfg(feature = "verification")]
+fn log2_at(log2s: &[u32], m: usize) -> u32 {
+    log2s.get(m).copied().unwrap_or(16)
+}
+
+/// The guard under which an access of `bytes` bytes at `addr + offset` is out
+/// of bounds of a memory of `pages` pages of `2^log2` bytes. Computed in 64
+/// bits so neither the sum nor the bound wraps.
+#[cfg(feature = "verification")]
+fn acyclic_oob(addr: &BV, offset: u32, bytes: u64, pages: &BV, log2: u32) -> Bool {
     let end = addr
         .zero_ext(32)
         .bvadd(BV::from_u64(offset as u64 + bytes, 64));
-    let size = pages.zero_ext(32).bvshl(BV::from_u64(16, 64));
-    end.bvugt(&size)
+    end.bvugt(mem_bytes(pages, log2))
 }
 
-/// A 32-bit memory has at most 65536 pages, so `addr + offset + n` of an
-/// access that does not trap never wraps 32 bits.
+/// A 32-bit memory never exceeds 4 GiB, so `addr + offset + n` of an access
+/// that does not trap never wraps 32 bits.
 #[cfg(feature = "verification")]
-fn pages_in_range(pages: &BV) -> Cond {
-    Cond::of(pages.bvule(BV::from_u64(65536, 32)))
+fn pages_in_range(pages: &BV, log2: u32) -> Cond {
+    Cond::of(
+        pages
+            .zero_ext(32)
+            .bvule(BV::from_u64(max_pages32(log2), 64)),
+    )
+}
+
+/// #457: the byte size of a memory follows its declared page size.
+#[cfg(all(test, feature = "verification"))]
+mod page_size_tests_457 {
+    use super::*;
+
+    fn b(c: Cond) -> Bool {
+        match c {
+            Cond::True => Bool::from_bool(true),
+            Cond::False => Bool::from_bool(false),
+            Cond::B(b) => b,
+        }
+    }
+
+    /// Is `cond` satisfiable for some page count?
+    fn sat(cond: impl Fn(&BV) -> Bool) -> bool {
+        let solver = Solver::new();
+        solver.assert(cond(&BV::new_const("pages", 32)));
+        solver.check() == SatResult::Sat
+    }
+
+    fn pages_eq(p: &BV, n: u64) -> Bool {
+        p.eq(BV::from_u64(n, 32))
+    }
+
+    #[test]
+    fn page_limits_match_wasmparser() {
+        assert_eq!(max_pages32(16), 65536);
+        assert_eq!(max_pages32(0), u32::MAX as u64);
+    }
+
+    #[test]
+    fn a_one_byte_access_at_65535_follows_the_page_size() {
+        let addr = BV::from_u64(65535, 32);
+        // 64 KiB pages: out of bounds only when there are no pages.
+        assert!(!sat(|p| Bool::and(&[
+            acyclic_oob(&addr, 0, 1, p, 16),
+            p.bvugt(BV::from_u64(0, 32)),
+        ])));
+        // One-byte pages: 100 pages are 100 bytes, so the access traps.
+        assert!(sat(|p| Bool::and(&[
+            acyclic_oob(&addr, 0, 1, p, 0),
+            pages_eq(p, 100)
+        ])));
+        assert!(!sat(|p| Bool::and(&[
+            acyclic_oob(&addr, 0, 1, p, 0),
+            pages_eq(p, 65536)
+        ])));
+    }
+
+    #[test]
+    fn bytes_are_pages_shifted_by_the_page_size() {
+        assert!(!sat(|p| mem_bytes(p, 16)
+            .eq(p.zero_ext(32).bvmul(BV::from_u64(65536, 64)))
+            .not()));
+        assert!(!sat(|p| mem_bytes(p, 0).eq(p.zero_ext(32)).not()));
+    }
+
+    #[test]
+    fn page_range_follows_the_page_size() {
+        assert!(sat(|p| Bool::and(&[
+            b(pages_in_range(p, 0)),
+            pages_eq(p, u32::MAX as u64)
+        ])));
+        assert!(!sat(|p| Bool::and(&[
+            b(pages_in_range(p, 16)),
+            pages_eq(p, 65537)
+        ])));
+    }
 }
 
 /// The memory a single-memory instruction accesses.
@@ -9494,14 +9613,15 @@ fn exec_exact_extra(
             let id = BV::from_u64(cx.havoc_counter, 64);
             cx.havoc_counter += 1;
             // Growth may fail for any reason; whether it does is a function of
-            // its position and inputs. It never succeeds past 65536 pages.
+            // its position and inputs. It never succeeds past the 4 GiB a 32-bit
+            // memory can hold (`max_pages32` pages of this memory's size).
             let ok = uf_apply("xmemory_grow_ok", &[&id, &pages, &delta], &Sort::bool())
                 .as_bool()
                 .ok_or_else(|| anyhow!("acyclic executor: grow model is not a boolean"))?;
             let fits = pages
                 .zero_ext(32)
                 .bvadd(delta.zero_ext(32))
-                .bvule(BV::from_u64(65536, 64));
+                .bvule(BV::from_u64(max_pages32(page_log2(cx, m)), 64));
             let grows = Cond::of(Bool::and(&[ok, fits]));
             state
                 .stack
@@ -9531,7 +9651,13 @@ fn exec_exact_extra(
                 I::I64Load32S { .. } => (4, true, 64),
                 _ => (4, false, 64),
             };
-            let oob = acyclic_oob(&addr, *offset, bytes as u64, &state.memory[m].pages);
+            let oob = acyclic_oob(
+                &addr,
+                *offset,
+                bytes as u64,
+                &state.memory[m].pages,
+                page_log2(cx, m),
+            );
             acyclic_trap_if(state, cx, Cond::of(oob));
             let v = match instr {
                 I::F32Load { .. } => encode_i32_load_from(&state.memory[m].folded, &addr, *offset)?,
@@ -9561,7 +9687,13 @@ fn exec_exact_extra(
                 I::I64Store8 { .. } => 1,
                 _ => 2,
             };
-            let oob = acyclic_oob(&addr, *offset, bytes as u64, &state.memory[m].pages);
+            let oob = acyclic_oob(
+                &addr,
+                *offset,
+                bytes as u64,
+                &state.memory[m].pages,
+                page_log2(cx, m),
+            );
             acyclic_trap_if(state, cx, Cond::of(oob));
             state.memory[m].store_le(&addr, &value, *offset, bytes);
         }
@@ -9578,17 +9710,21 @@ fn exec_exact_extra(
                 }
                 _ => (acyclic_mem(memory_index(instr).unwrap_or(0), cx)?, None),
             };
-            let past = |a: &BV, pages: &BV| {
-                let size = pages.zero_ext(32).bvshl(BV::from_u64(16, 64));
-                a.zero_ext(32).bvadd(n.zero_ext(32)).bvugt(&size)
+            let past = |a: &BV, pages: &BV, log2: u32| {
+                a.zero_ext(32)
+                    .bvadd(n.zero_ext(32))
+                    .bvugt(mem_bytes(pages, log2))
             };
-            let dst_oob = past(&dst, &state.memory[d].pages);
+            let dst_oob = past(&dst, &state.memory[d].pages, page_log2(cx, d));
             let mem_sort = Sort::array(&Sort::bitvector(32), &Sort::bitvector(8));
             let bv32 = Sort::bitvector(32);
             let (oob, new) = match instr {
                 I::MemoryCopy { .. } => {
                     let sm = s_mem.unwrap();
-                    let oob = Bool::or(&[dst_oob, past(&src, &state.memory[sm].pages)]);
+                    let oob = Bool::or(&[
+                        dst_oob,
+                        past(&src, &state.memory[sm].pages, page_log2(cx, sm)),
+                    ]);
                     let new = FuncDecl::new(
                         format!("xmemory_copy{}_{}", d, sm),
                         &[&mem_sort, &mem_sort, &bv32, &bv32, &bv32],
@@ -9891,7 +10027,13 @@ fn exec_acyclic(
                 } else {
                     8
                 };
-                let oob = acyclic_oob(&addr, *offset, bytes, &state.memory[m].pages);
+                let oob = acyclic_oob(
+                    &addr,
+                    *offset,
+                    bytes,
+                    &state.memory[m].pages,
+                    page_log2(cx, m),
+                );
                 acyclic_trap_if(state, cx, Cond::of(oob));
                 let v = if bytes == 4 {
                     encode_i32_load_from(&state.memory[m].folded, &addr, *offset)?
@@ -9915,7 +10057,13 @@ fn exec_acyclic(
                 } else {
                     8
                 };
-                let oob = acyclic_oob(&addr, *offset, bytes, &state.memory[m].pages);
+                let oob = acyclic_oob(
+                    &addr,
+                    *offset,
+                    bytes,
+                    &state.memory[m].pages,
+                    page_log2(cx, m),
+                );
                 acyclic_trap_if(state, cx, Cond::of(oob));
                 state.memory[m].store_le(&addr, &value, *offset, bytes as u32);
             }
@@ -9934,7 +10082,13 @@ fn exec_acyclic(
                     Instruction::I32Load16S { .. } => (2, true),
                     _ => (2, false),
                 };
-                let oob = acyclic_oob(&addr, *offset, bytes as u64, &state.memory[m].pages);
+                let oob = acyclic_oob(
+                    &addr,
+                    *offset,
+                    bytes as u64,
+                    &state.memory[m].pages,
+                    page_log2(cx, m),
+                );
                 acyclic_trap_if(state, cx, Cond::of(oob));
                 state.stack.push(encode_partial_load_from(
                     &state.memory[m].folded,
@@ -9960,7 +10114,13 @@ fn exec_acyclic(
                 } else {
                     2
                 };
-                let oob = acyclic_oob(&addr, *offset, bytes as u64, &state.memory[m].pages);
+                let oob = acyclic_oob(
+                    &addr,
+                    *offset,
+                    bytes as u64,
+                    &state.memory[m].pages,
+                    page_log2(cx, m),
+                );
                 acyclic_trap_if(state, cx, Cond::of(oob));
                 state.memory[m].store_le(&addr, &value, *offset, bytes);
             }
@@ -10130,8 +10290,9 @@ fn acyclic_opaque_call(
             as_mem(apply(format!("{}_memory{}", name, k), &mem_sort))?,
             as_bv(apply(format!("{}_pages{}", name, k), &pages_sort))?,
         ));
+        let log2 = page_log2(cx, k);
         for m in [&trap_memory[k], &memory[k]] {
-            cx.assumed = cx.assumed.and(&pages_in_range(&m.pages));
+            cx.assumed = cx.assumed.and(&pages_in_range(&m.pages, log2));
         }
     }
     let mut results = Vec::with_capacity(sig.results.len());
@@ -10282,6 +10443,9 @@ fn encode_acyclic_function(
     } else {
         ctx.memories.clone()
     };
+    let page_log2: Vec<u32> = (0..mem_ok.len())
+        .map(|i| log2_at(&ctx.memory_page_log2, i))
+        .collect();
     let suffix = |i: usize| if i == 0 { String::new() } else { i.to_string() };
     let memory: Vec<Mem> = (0..mem_ok.len())
         .map(|i| {
@@ -10312,9 +10476,10 @@ fn encode_acyclic_function(
         havoc_counter: 0,
         traps: Vec::new(),
         mem_ok,
-        assumed: memory
-            .iter()
-            .fold(Cond::True, |a, m| a.and(&pages_in_range(&m.pages))),
+        assumed: memory.iter().enumerate().fold(Cond::True, |a, (i, m)| {
+            a.and(&pages_in_range(&m.pages, log2_at(&page_log2, i)))
+        }),
+        page_log2,
         by_body: by_body.clone(),
         loops: loops.clone(),
         common_locals,
@@ -10572,6 +10737,9 @@ fn run_loop_iteration(
     } else {
         ctx.memories.clone()
     };
+    let page_log2: Vec<u32> = (0..mem_ok.len())
+        .map(|i| log2_at(&ctx.memory_page_log2, i))
+        .collect();
     let memory: Vec<Mem> = (0..mem_ok.len())
         .map(|m| {
             Mem::new(
@@ -10588,9 +10756,10 @@ fn run_loop_iteration(
         havoc_counter: 0,
         traps: Vec::new(),
         mem_ok,
-        assumed: memory
-            .iter()
-            .fold(Cond::True, |a, m| a.and(&pages_in_range(&m.pages))),
+        assumed: memory.iter().enumerate().fold(Cond::True, |a, (i, m)| {
+            a.and(&pages_in_range(&m.pages, log2_at(&page_log2, i)))
+        }),
+        page_log2,
         by_body: by_body.clone(),
         loops: table.clone(),
         common_locals: common,
@@ -10844,8 +11013,8 @@ fn exec_loop_summary(
         let trap_pages = bv(apply(format!("xloop{}_trap_pages{}", k, m), &pages_sort))?;
         cx.assumed = cx
             .assumed
-            .and(&pages_in_range(&pages))
-            .and(&pages_in_range(&trap_pages));
+            .and(&pages_in_range(&pages, page_log2(cx, m)))
+            .and(&pages_in_range(&trap_pages, page_log2(cx, m)));
         new_mems.push(Mem::new(
             arr(apply(format!("xloop{}_memory{}", k, m), &mem_sort))?,
             pages,

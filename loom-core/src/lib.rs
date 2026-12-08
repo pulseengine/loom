@@ -182,6 +182,11 @@ pub struct Memory {
     pub shared: bool,
     /// Memory64 flag (true for 64-bit addressing)
     pub memory64: bool,
+    /// log2 of the page size in bytes, from the custom-page-sizes proposal
+    /// (`(pagesize 1)` is `Some(0)`). `None` is the default 64 KiB page and is
+    /// written back as no page-size field, so default modules round-trip
+    /// byte for byte. `memory.size` and `memory.grow` count these pages.
+    pub page_size_log2: Option<u32>,
 }
 
 /// Table definition (Phase 23: Component Model Support)
@@ -958,6 +963,9 @@ pub mod parse {
         let mut inflated = WasmFeatures::default().inflate();
         inflated.cm_async = true;
         inflated.cm_async_stackful = true;
+        // Custom page sizes (meld --memory-page-size 1, issue 457). The page
+        // size is kept on Memory and written back; the verifier sizes memory by it.
+        inflated.custom_page_sizes = true;
         // `cm_async_builtins` was removed in wasmparser 0.251 (folded into the
         // cm_async feature set); the two flags above cover it (#198).
         WasmFeatures::from_inflated(inflated)
@@ -1032,6 +1040,7 @@ pub mod parse {
                                 max: mem_type.maximum,
                                 shared: mem_type.shared,
                                 memory64: mem_type.memory64,
+                                page_size_log2: mem_type.page_size_log2,
                             }),
                             wasmparser::TypeRef::Global(global_type) => ImportKind::Global {
                                 value_type: convert_valtype(global_type.content_type)?,
@@ -1072,6 +1081,7 @@ pub mod parse {
                             max: memory.maximum,
                             shared: memory.shared,
                             memory64: memory.memory64,
+                            page_size_log2: memory.page_size_log2,
                         });
                     }
                 }
@@ -2054,7 +2064,7 @@ pub mod encode {
                         maximum: mem.max,
                         memory64: mem.memory64,
                         shared: mem.shared,
-                        page_size_log2: None,
+                        page_size_log2: mem.page_size_log2,
                     }),
                     ImportKind::Global {
                         value_type,
@@ -2130,7 +2140,7 @@ pub mod encode {
                     maximum: memory.max,
                     memory64: memory.memory64,
                     shared: memory.shared,
-                    page_size_log2: None,
+                    page_size_log2: memory.page_size_log2,
                 };
                 memories.memory(memory_type);
             }
@@ -19253,12 +19263,14 @@ mod tests {
                     max: None,
                     shared: false,
                     memory64: false,
+                    page_size_log2: None,
                 },
                 crate::Memory {
                     min: 1,
                     max: None,
                     shared: false,
                     memory64: false,
+                    page_size_log2: None,
                 },
             ],
             tables: vec![],

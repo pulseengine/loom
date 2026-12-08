@@ -657,6 +657,7 @@ fn test_memory_load_store_verification() {
             max: None,
             shared: false,
             memory64: false,
+            page_size_log2: None,
         }],
         tables: vec![],
         globals: vec![],

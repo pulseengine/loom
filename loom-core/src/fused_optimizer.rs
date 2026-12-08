@@ -273,7 +273,7 @@ fn deduplicate_memory_imports(module: &mut Module) -> Result<usize> {
         return Ok(0);
     }
 
-    // Check ALL memory imports are identical (module, name, min, max, shared, memory64)
+    // Check ALL memory imports are identical (module, name, min, max, shared, memory64, page size)
     let first = &memory_imports[0];
     let all_identical = memory_imports[1..].iter().all(|(_, imp, mem)| {
         imp.module == first.1.module
@@ -282,6 +282,7 @@ fn deduplicate_memory_imports(module: &mut Module) -> Result<usize> {
             && mem.max == first.2.max
             && mem.shared == first.2.shared
             && mem.memory64 == first.2.memory64
+            && mem.page_size_log2 == first.2.page_size_log2
     });
 
     if !all_identical {
@@ -2934,6 +2935,7 @@ mod tests {
             max: None,
             shared: false,
             memory64: false,
+            page_size_log2: None,
         });
 
         let realloc_idx = 0u32; // Import index 0
@@ -2994,6 +2996,7 @@ mod tests {
                 max,
                 shared: false,
                 memory64: false,
+                page_size_log2: None,
             }),
         }
     }
@@ -3075,6 +3078,7 @@ mod tests {
             max: None,
             shared: false,
             memory64: false,
+            page_size_log2: None,
         });
 
         let removed = deduplicate_memory_imports(&mut module).unwrap();
@@ -3214,6 +3218,7 @@ mod tests {
             max: None,
             shared: false,
             memory64: false,
+            page_size_log2: None,
         });
 
         // Function 0 (abs idx 1): target

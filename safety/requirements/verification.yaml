@@ -2353,3 +2353,29 @@ artifacts:
     links:
       - type: verifies
         target: REQ-3
+  - id: TEST-457-CUSTOM-PAGE-SIZES
+    type: feature
+    title: modules with one-byte pages are optimized and verified with the declared page size (#457)
+    description: >
+      loom parses memories declared with the custom-page-sizes proposal
+      (`(pagesize 1)`, as meld --memory-page-size 1 writes them), keeps the page
+      size on Memory and writes it back. Default 64 KiB memories are still written
+      without a page-size field. The exact verifier sizes each memory as pages
+      shifted by its page size: the out-of-bounds bound of loads, stores and bulk
+      operations, the memory.grow limit (65536 pages of 64 KiB, 2^32 - 1 one-byte
+      pages) and the page-range assumption. Before, those were fixed at 64 KiB.
+      With one-byte pages that would accept a rewrite that is only equivalent
+      when the memory size is a multiple of 64 KiB.
+    fields:
+      acceptance-criteria:
+        - "Given a (pagesize 1) module, loom optimize writes it back with the same page size, min and max, and the output validates"
+        - "Given a rewrite equivalent only under 64 KiB pages (a byte load at 65535 against a trap on memory.size == 0, a 70000-page grow against -1), the validator accepts it for a 64 KiB memory and rejects it for a one-byte-page memory"
+        - "Given the size and limit helpers hardwired to 64 KiB, loom-core/tests/custom_page_sizes.rs and verify::page_size_tests_457 fail"
+    status: implemented
+    release: v1.7.0
+    tags: [verification, spec-coverage, meld]
+    links:
+      - type: verifies
+        target: REQ-9
+      - type: verifies
+        target: REQ-4
