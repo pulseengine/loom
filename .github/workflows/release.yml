@@ -385,6 +385,18 @@ jobs:
           echo "::notice::Toolchain SBOM written to release-assets/loom-${BARE}.cdx.json"
           ls -la release-assets/
 
+      # docs-contribution: the docs inventory is a release asset, listed in
+      # SHA256SUMS.txt and so covered by its cosign signature. CI checks every
+      # snippet it lists (scripts/check-snippets.sh) on each push to main.
+      - name: Generate docs inventory
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_TAG:-${GITHUB_REF#refs/tags/}}"
+          bash scripts/docs-inventory.sh "$VERSION" release-assets/docs-inventory.json
+          cat release-assets/docs-inventory.json
+
       - name: Generate SHA256 checksums
         run: |
           set -euo pipefail

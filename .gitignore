@@ -66,3 +66,6 @@ bazel-*
 
 # Per-user agent settings (local permissions); never committed.
 .claude/settings.local.json
+
+# Documentation snippets carry their input and expected output (loom#567).
+!docs/snippets/**
