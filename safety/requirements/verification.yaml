@@ -2304,3 +2304,27 @@ artifacts:
     links:
       - type: verifies
         target: REQ-3
+
+  - id: TEST-575-COMPONENT-SEMANTICS
+    type: feature
+    title: component optimization keeps each component's results (#575)
+    description: >
+      Two component passes without translation validation changed results: an
+      async-callback fold that assumed a call returns 0, and forward_global_shim,
+      which deleted a global write that another function read. Both are removed.
+      loom-core/tests/component_semantics_preserved.rs instantiates each
+      reproducer in wasmtime before and after optimize_component and requires
+      equal results for f(0) and f(5).
+    fields:
+      acceptance-criteria:
+        - "Given a call whose result selects a branch, optimize_component keeps both branches"
+        - "Given a global written in one function and read in another, optimize_component keeps the write"
+        - "Given main's component optimizer (1.5.4), both tests fail"
+    status: implemented
+    release: v1.6.0
+    tags: [verification, component-model, miscompile]
+    links:
+      - type: verifies
+        target: REQ-1
+      - type: verifies
+        target: REQ-11
