@@ -2328,3 +2328,28 @@ artifacts:
         target: REQ-1
       - type: verifies
         target: REQ-11
+  - id: TEST-573-VERIFY-FAILS-CLOSED
+    type: feature
+    title: loom optimize --verify accounts for every function and exits non-zero unless all are proven or removed (#573)
+    description: >
+      verify::check_module maps the output back to the original through the
+      index map function DCE reports (calls, exports, start, element segments)
+      and proves each output function against its original with the exact
+      executor. Functions removed by function DCE are counted as removed. A
+      function that cannot be decided is listed as not verified, and the check
+      continues. Callees modelled by body are closed over the original call graph.
+      The CLI prints proven, removed, not verified and refuted counts and fails
+      unless nothing is unverified or refuted, including when built without the
+      verification feature.
+    fields:
+      acceptance-criteria:
+        - "Given an undecidable function 5 and a planted miscompile in function 6, check_module refutes function 6 and reports function 5 as not verified"
+        - "Given a module whose function count changed with no index map, the check is not verified and nothing is reported as refuted"
+        - "Given functions removed by function DCE, loom optimize --verify exits 0 and counts them as removed"
+        - "Given a call inlined two levels deep, the module check proves it; without the closure over callees it refutes it"
+    status: implemented
+    release: v1.6.0
+    tags: [verification, gate-integrity]
+    links:
+      - type: verifies
+        target: REQ-3

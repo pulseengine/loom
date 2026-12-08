@@ -8860,6 +8860,116 @@ fn callees_to_model_by_body(
         .collect()
 }
 
+/// [`callees_to_model_by_body`], extended to a fixpoint over expanded call
+/// counts (#573).
+///
+/// Inlining two levels deep (`f` calls `g`, `g` calls `h`, both inlined)
+/// changes `g`'s count but not `h`'s: neither body of `f` calls `h` directly.
+/// `g` is then executed by body with `h` opaque on one side, while the other
+/// side executes `h`'s inlined body, and the solver finds a "counterexample"
+/// in the abstraction. So the counts are taken again with every by-body
+/// callee expanded into its original body (up to `MAX_ACYCLIC_CALL_DEPTH`).
+/// Any callee whose expanded count differs joins the set, until nothing
+/// changes. A callee called equally often on both sides stays opaque on both,
+/// as before. Modelling a callee by body only makes the encoding more exact.
+#[cfg(feature = "verification")]
+fn close_over_callees(
+    original: &Function,
+    optimized: &Function,
+    mut set: std::collections::HashSet<u32>,
+    ctx: &VerificationSignatureContext,
+) -> std::collections::HashSet<u32> {
+    use std::collections::{HashMap, HashSet};
+    /// Calls `body` makes, with calls to `set` members expanded into their
+    /// bodies. `budget` caps the work; when it runs out, the caller stops
+    /// widening the set.
+    fn count(
+        body: &[Instruction],
+        set: &HashSet<u32>,
+        ctx: &VerificationSignatureContext,
+        depth: usize,
+        sign: i64,
+        into: &mut HashMap<u32, i64>,
+        budget: &mut usize,
+    ) -> bool {
+        for instr in body {
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            let ok = match instr {
+                Instruction::Call(g) => {
+                    *into.entry(*g).or_insert(0) += sign;
+                    match ctx.function_bodies.get(*g as usize) {
+                        Some(Some(callee))
+                            if set.contains(g) && depth + 1 < MAX_ACYCLIC_CALL_DEPTH =>
+                        {
+                            count(
+                                &callee.instructions,
+                                set,
+                                ctx,
+                                depth + 1,
+                                sign,
+                                into,
+                                budget,
+                            )
+                        }
+                        _ => true,
+                    }
+                }
+                Instruction::Block { body, .. } | Instruction::Loop { body, .. } => {
+                    count(body, set, ctx, depth, sign, into, budget)
+                }
+                Instruction::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    count(then_body, set, ctx, depth, sign, into, budget)
+                        && count(else_body, set, ctx, depth, sign, into, budget)
+                }
+                _ => true,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+    loop {
+        let mut diff = HashMap::new();
+        let mut budget = 100_000usize;
+        if !count(
+            &original.instructions,
+            &set,
+            ctx,
+            0,
+            1,
+            &mut diff,
+            &mut budget,
+        ) || !count(
+            &optimized.instructions,
+            &set,
+            ctx,
+            0,
+            -1,
+            &mut diff,
+            &mut budget,
+        ) {
+            return set;
+        }
+        let new: Vec<u32> = diff
+            .into_iter()
+            .filter(|(g, d)| *d != 0 && !set.contains(g))
+            .map(|(g, _)| g)
+            .collect();
+        if new.is_empty() {
+            return set;
+        }
+        set.extend(new);
+    }
+}
+
 /// Record that the current path traps when `cond` holds, and continue on the
 /// path where it does not.
 #[cfg(feature = "verification")]
@@ -11001,7 +11111,12 @@ fn verify_acyclic_equivalence_with_backend(
 
     let cfg = z3_config_with_timeout();
     with_z3_config(&cfg, || {
-        let by_body = callees_to_model_by_body(original, optimized);
+        let by_body = close_over_callees(
+            original,
+            optimized,
+            callees_to_model_by_body(original, optimized),
+            ctx,
+        );
 
         // Loops are paired in pre-order and proven one iteration at a time
         // before either function is encoded.
@@ -11261,6 +11376,308 @@ pub fn verify_optimization(_original: &Module, _optimized: &Module) -> Result<bo
     Err(anyhow!(
         "Verification support not enabled. Rebuild with --features verification"
     ))
+}
+
+/// What `loom optimize --verify` established about a whole module (#573).
+///
+/// Every function of the original is accounted for exactly once: proven
+/// equivalent, refuted, not verified (with the reason), or removed by
+/// function DCE. Module-level parts that could not be compared are listed in
+/// `unverified` under [`MODULE_LEVEL`]. Only [`ModuleCheck::verified`] is a
+/// pass; anything not proven is a failure, never a skip.
+#[derive(Debug, Default, Clone)]
+pub struct ModuleCheck {
+    /// Functions of the output proven equivalent to their original.
+    pub proven: usize,
+    /// Functions of the original that function DCE removed.
+    pub removed: usize,
+    /// Output functions (local index) for which a counterexample was found.
+    pub refuted: Vec<u32>,
+    /// Output functions (local index, or [`MODULE_LEVEL`]) not established,
+    /// with the reason.
+    pub unverified: Vec<(u32, String)>,
+}
+
+/// Index used in [`ModuleCheck::unverified`] for a module-level finding.
+pub const MODULE_LEVEL: u32 = u32::MAX;
+
+impl ModuleCheck {
+    /// True only when every output function is proven and nothing at module
+    /// level was left uncompared.
+    pub fn verified(&self) -> bool {
+        self.refuted.is_empty() && self.unverified.is_empty()
+    }
+
+    fn not_verified(&mut self, idx: u32, reason: impl Into<String>) {
+        self.unverified.push((idx, reason.into()));
+    }
+}
+
+/// The function references of each element segment, in order, plus the
+/// segment's table and offset bytes. `ref.null` items are `None`.
+#[cfg(feature = "verification")]
+#[allow(clippy::type_complexity)]
+fn element_segments(bytes: &[u8]) -> Result<Vec<(String, Vec<Option<u32>>)>> {
+    use anyhow::anyhow;
+    use wasmparser::{BinaryReader, ElementItems, ElementKind, FromReader, Operator};
+    let mut reader = BinaryReader::new(bytes, 0);
+    let count = reader.read_var_u32()?;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let element = wasmparser::Element::from_reader(&mut reader)?;
+        let kind = match element.kind {
+            ElementKind::Passive => "passive".to_string(),
+            ElementKind::Declared => "declared".to_string(),
+            ElementKind::Active {
+                table_index,
+                offset_expr,
+            } => {
+                let mut r = offset_expr.get_binary_reader();
+                let rest = r.read_bytes(r.bytes_remaining())?;
+                format!("active {:?} {:?}", table_index, rest)
+            }
+        };
+        let mut refs = Vec::new();
+        match element.items {
+            ElementItems::Functions(funcs) => {
+                for f in funcs {
+                    refs.push(Some(f?));
+                }
+            }
+            ElementItems::Expressions(_, exprs) => {
+                for e in exprs {
+                    let mut ops = e?.get_operators_reader();
+                    let mut item = None;
+                    while !ops.eof() {
+                        match ops.read()? {
+                            Operator::RefFunc { function_index } => item = Some(function_index),
+                            Operator::RefNull { .. } | Operator::End => {}
+                            other => {
+                                return Err(anyhow!(
+                                    "element expression {:?} is not compared",
+                                    other
+                                ));
+                            }
+                        }
+                    }
+                    refs.push(item);
+                }
+            }
+        }
+        out.push((kind, refs));
+    }
+    Ok(out)
+}
+
+/// `body` with every direct call renumbered through `back` (output absolute
+/// index → original absolute index).
+#[cfg(feature = "verification")]
+fn map_calls_back(
+    body: &[Instruction],
+    back: &dyn Fn(u32) -> Option<u32>,
+) -> Result<Vec<Instruction>> {
+    body.iter()
+        .map(|instr| {
+            Ok(match instr {
+                Instruction::Call(g) => Instruction::Call(
+                    back(*g).ok_or_else(|| anyhow!("call to function {} has no original", g))?,
+                ),
+                Instruction::Block { block_type, body } => Instruction::Block {
+                    block_type: block_type.clone(),
+                    body: map_calls_back(body, back)?,
+                },
+                Instruction::Loop { block_type, body } => Instruction::Loop {
+                    block_type: block_type.clone(),
+                    body: map_calls_back(body, back)?,
+                },
+                Instruction::If {
+                    block_type,
+                    then_body,
+                    else_body,
+                } => Instruction::If {
+                    block_type: block_type.clone(),
+                    then_body: map_calls_back(then_body, back)?,
+                    else_body: map_calls_back(else_body, back)?,
+                },
+                other => other.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Check a whole optimized module against its original (#573).
+///
+/// `kept` is the original local index of each output function, in order, as
+/// [`crate::fused_optimizer::eliminate_dead_functions_kept`] reports it.
+/// `None` means no function was removed; then both modules must have the same
+/// number of functions. Direct calls, exports, the start function and element
+/// segments of the output are mapped back through `kept` and compared with the
+/// original, so a wrong renumbering is caught. Each output function is then
+/// proven against its original by the exact executor. Callees are modelled by
+/// their original bodies, so by induction over the call depth this covers the
+/// module. A function whose body is unchanged after the mapping is proven by
+/// identity.
+#[cfg(feature = "verification")]
+pub fn check_module(original: &Module, optimized: &Module, kept: Option<&[u32]>) -> ModuleCheck {
+    let mut out = ModuleCheck::default();
+    let n_orig = original.functions.len();
+    let n_opt = optimized.functions.len();
+    let identity: Vec<u32>;
+    let kept: &[u32] = match kept {
+        Some(k) => k,
+        None if n_orig == n_opt => {
+            identity = (0..n_opt as u32).collect();
+            &identity
+        }
+        None => {
+            out.not_verified(
+                MODULE_LEVEL,
+                format!(
+                    "the function count changed ({} -> {}) and no index map was given",
+                    n_orig, n_opt
+                ),
+            );
+            return out;
+        }
+    };
+    if kept.len() != n_opt
+        || kept.windows(2).any(|w| w[0] >= w[1])
+        || kept.last().is_some_and(|&k| k as usize >= n_orig)
+    {
+        out.not_verified(MODULE_LEVEL, "the index map does not match the modules");
+        return out;
+    }
+    out.removed = n_orig - n_opt;
+
+    let imports = |m: &Module| {
+        m.imports
+            .iter()
+            .filter(|i| matches!(i.kind, ImportKind::Func(_)))
+            .count() as u32
+    };
+    let n_imp = imports(original);
+    if imports(optimized) != n_imp
+        || format!("{:?}", original.imports) != format!("{:?}", optimized.imports)
+    {
+        out.not_verified(MODULE_LEVEL, "the imports changed");
+        return out;
+    }
+    let back = |g: u32| -> Option<u32> {
+        if g < n_imp {
+            Some(g)
+        } else {
+            kept.get((g - n_imp) as usize).map(|k| n_imp + k)
+        }
+    };
+
+    if original.types != optimized.types {
+        out.not_verified(MODULE_LEVEL, "the type section changed");
+    }
+    if format!("{:?}", original.memories) != format!("{:?}", optimized.memories)
+        || format!("{:?}", original.tables) != format!("{:?}", optimized.tables)
+    {
+        out.not_verified(MODULE_LEVEL, "memories or tables changed");
+    }
+    let exports_match = original.exports.len() == optimized.exports.len()
+        && original
+            .exports
+            .iter()
+            .zip(&optimized.exports)
+            .all(|(o, p)| {
+                o.name == p.name
+                    && match (&o.kind, &p.kind) {
+                        (crate::ExportKind::Func(a), crate::ExportKind::Func(b)) => {
+                            back(*b) == Some(*a)
+                        }
+                        (a, b) => format!("{:?}", a) == format!("{:?}", b),
+                    }
+            });
+    if !exports_match {
+        out.not_verified(MODULE_LEVEL, "the exports do not map back to the original");
+    }
+    if original.start_function != optimized.start_function.and_then(back) {
+        out.not_verified(MODULE_LEVEL, "the start function does not map back");
+    }
+    match (
+        &original.element_section_bytes,
+        &optimized.element_section_bytes,
+    ) {
+        (None, None) => {}
+        (Some(a), Some(b)) => match (element_segments(a), element_segments(b)) {
+            (Ok(a), Ok(b)) => {
+                let mapped: Vec<_> = b
+                    .into_iter()
+                    .map(|(k, refs)| {
+                        (
+                            k,
+                            refs.into_iter()
+                                .map(|r| r.and_then(back))
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect();
+                if a != mapped {
+                    out.not_verified(MODULE_LEVEL, "the element segments do not map back");
+                }
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                out.not_verified(MODULE_LEVEL, format!("element segments not compared: {e}"))
+            }
+        },
+        _ => out.not_verified(MODULE_LEVEL, "an element section was added or removed"),
+    }
+    if out.removed > 0 && original.global_section_bytes != optimized.global_section_bytes {
+        out.not_verified(
+            MODULE_LEVEL,
+            "the global section changed while functions were removed",
+        );
+    }
+
+    let ctx = VerificationSignatureContext::from_module(original);
+    if ctx.global_types != VerificationSignatureContext::from_module(optimized).global_types {
+        out.not_verified(MODULE_LEVEL, "the global types changed");
+    }
+    let backend = VerifyBackend::from_env();
+    for (j, opt_func) in optimized.functions.iter().enumerate() {
+        let j = j as u32;
+        let orig_func = &original.functions[kept[j as usize] as usize];
+        if orig_func.signature != opt_func.signature {
+            out.refuted.push(j);
+            continue;
+        }
+        let mut mapped = opt_func.clone();
+        mapped.instructions = match map_calls_back(&opt_func.instructions, &back) {
+            Ok(body) => body,
+            Err(e) => {
+                out.not_verified(j, e.to_string());
+                continue;
+            }
+        };
+        if mapped.instructions == orig_func.instructions && mapped.locals == orig_func.locals {
+            out.proven += 1;
+            continue;
+        }
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            exact_route(orig_func, &mapped, &ctx, backend)
+        }));
+        match caught {
+            Ok(Some(Ok(true))) => out.proven += 1,
+            Ok(Some(Ok(false))) => out.refuted.push(j),
+            Ok(Some(Err(e))) => out.not_verified(j, e.to_string()),
+            Ok(None) => out.not_verified(j, "no exact route"),
+            Err(_) => out.not_verified(j, "solver-internal panic"),
+        }
+    }
+    out
+}
+
+/// Without the `verification` feature nothing can be proven, so the check
+/// fails (#573).
+#[cfg(not(feature = "verification"))]
+pub fn check_module(_original: &Module, _optimized: &Module, _kept: Option<&[u32]>) -> ModuleCheck {
+    let mut out = ModuleCheck::default();
+    out.not_verified(MODULE_LEVEL, "built without the verification feature");
+    out
 }
 
 /// Non-verification stub for module block validation when Z3 feature is disabled

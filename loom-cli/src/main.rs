@@ -868,6 +868,9 @@ fn optimize_command(
         return Ok(());
     }
 
+    // Original local index of each function kept by function DCE (#573).
+    let mut dce_kept: Option<Vec<u32>> = None;
+
     // Save original module for verification (if requested)
     let original_module = if run_verify {
         Some(module.clone())
@@ -1100,8 +1103,11 @@ fn optimize_command(
     if should_run("dce-functions") {
         println!("  Running: dce-functions");
         let before = count_instructions(&module);
-        let removed = loom_core::fused_optimizer::eliminate_dead_functions(&mut module)
+        let before_dce = module.functions.len();
+        let kept = loom_core::fused_optimizer::eliminate_dead_functions_kept(&mut module)
             .context("Whole-function DCE failed")?;
+        let removed = kept.as_ref().map_or(0, |k| before_dce - k.len());
+        dce_kept = kept;
         if removed > 0 {
             println!("    removed {removed} dead function(s)");
         }
@@ -1398,7 +1404,7 @@ fn optimize_command(
     if run_verify {
         println!("\n🔍 Running verification...");
         if let Some(ref original) = original_module {
-            run_verification(original, &module)?;
+            run_verification(original, &module, dce_kept.as_deref())?;
         }
     }
 
@@ -1406,100 +1412,57 @@ fn optimize_command(
     Ok(())
 }
 
-/// Run property-based verification on the module
-fn run_verification(original: &loom_core::Module, optimized: &loom_core::Module) -> Result<()> {
-    use loom_core::Instruction;
-    use loom_isle::{Imm32, ValueData, iadd32, iconst32, simplify};
+/// Check the optimized module against the original, function by function
+/// (#573). Fails unless every function is proven equivalent or was removed by
+/// function DCE, and every module-level part maps back to the original.
+fn run_verification(
+    original: &loom_core::Module,
+    optimized: &loom_core::Module,
+    dce_kept: Option<&[u32]>,
+) -> Result<()> {
+    use loom_core::verify::{MODULE_LEVEL, check_module};
 
-    // First, run Z3 SMT-based formal verification (if feature enabled)
-    #[cfg(feature = "verification")]
-    {
-        println!("🔬 Running Z3 SMT verification...");
-        match loom_core::verify::verify_optimization(original, optimized) {
-            Ok(true) => {
-                println!(
-                    "  ✅ Z3 check passed: every function proven equivalent (return values, globals, memory, traps)"
-                );
-            }
-            Ok(false) => {
-                println!("  ❌ Z3 verification failed: counterexample found");
-                println!("  ⚠️  The optimization may have changed program semantics!");
-                return Err(anyhow!("Z3 verification failed"));
-            }
-            Err(e) => {
-                println!("  ⚠️  Z3 verification error: {}", e);
-                println!("  💡 Continuing with property-based verification...");
-            }
+    println!("🔬 Checking every function against its original...");
+    let check = check_module(original, optimized, dce_kept);
+    let total = original.functions.len();
+    println!(
+        "  {} of {} functions proven equivalent, {} removed as unreferenced, {} not verified, {} refuted",
+        check.proven,
+        total,
+        check.removed,
+        check
+            .unverified
+            .iter()
+            .filter(|(i, _)| *i != MODULE_LEVEL)
+            .count(),
+        check.refuted.len()
+    );
+    for idx in &check.refuted {
+        println!("  ❌ function {idx}: counterexample found");
+    }
+    const SHOWN: usize = 20;
+    for (idx, reason) in check.unverified.iter().take(SHOWN) {
+        if *idx == MODULE_LEVEL {
+            println!("  ⚠️  module: {reason}");
+        } else {
+            println!("  ⚠️  function {idx}: not verified: {reason}");
         }
     }
-    #[cfg(not(feature = "verification"))]
-    {
-        let _ = original; // Suppress unused warning when verification is disabled
-        println!("⚠️  Z3 verification feature not enabled");
-        println!("💡 Rebuild with --features verification to enable formal verification");
-        println!();
+    if check.unverified.len() > SHOWN {
+        println!("  ... and {} more", check.unverified.len() - SHOWN);
     }
-
-    // Run property-based verification on ISLE optimizations
-    let mut test_count = 0;
-    let mut pass_count = 0;
-
-    println!("🧪 Running ISLE property-based verification...");
-
-    // Test each constant folding in the module
-    for func in &optimized.functions {
-        let instrs = &func.instructions;
-        for instr in instrs {
-            if let Instruction::I32Const(result) = instr {
-                // Check if this could have come from constant folding
-                // We verify it matches the expected semantics
-                test_count += 1;
-
-                // Simple verification: constant is still a constant after optimization
-                let term = iconst32(Imm32::from(*result));
-                let optimized = simplify(term.clone());
-
-                match optimized.data() {
-                    ValueData::I32Const { val } if val.value() == *result => {
-                        pass_count += 1;
-                    }
-                    _ => {
-                        println!("  ⚠️  Verification warning: constant changed");
-                    }
-                }
-            }
-        }
-    }
-
-    // Additional property tests
-    println!("  Running property tests...");
-
-    // Test: simplify is idempotent
-    for x in [0, 1, -1, 42, i32::MAX, i32::MIN] {
-        for y in [0, 1, -1, 42, i32::MAX, i32::MIN] {
-            test_count += 1;
-            let term = iadd32(iconst32(Imm32::from(x)), iconst32(Imm32::from(y)));
-            let opt1 = simplify(term);
-            let opt2 = simplify(opt1.clone());
-
-            if opt1 == opt2 {
-                pass_count += 1;
-            } else {
-                println!("  ⚠️  Idempotence failed for {} + {}", x, y);
-            }
-        }
-    }
-
-    println!("✓ Verification: {}/{} tests passed", pass_count, test_count);
-
-    if pass_count == test_count {
-        println!("✓ All verification tests passed!");
+    if check.verified() {
+        println!("  ✅ every function proven equivalent (return values, globals, memory, traps)");
         Ok(())
+    } else if !check.refuted.is_empty() {
+        Err(anyhow!(
+            "verification failed: {} function(s) refuted; the output may change program semantics",
+            check.refuted.len()
+        ))
     } else {
         Err(anyhow!(
-            "Verification failed: {}/{} tests passed",
-            pass_count,
-            test_count
+            "verification incomplete: {} item(s) not verified; the output is not proven equivalent",
+            check.unverified.len()
         ))
     }
 }

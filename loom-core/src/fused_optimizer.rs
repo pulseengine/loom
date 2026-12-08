@@ -899,10 +899,19 @@ fn functions_body_equal(a: &Function, b: &Function) -> bool {
 /// Until that is implemented, modules that could carry a `ref.func` in the raw
 /// global section are declined outright by the gate at the top of the function.
 pub fn eliminate_dead_functions(module: &mut Module) -> Result<usize> {
+    let before = module.functions.len();
+    Ok(eliminate_dead_functions_kept(module)?.map_or(0, |kept| before - kept.len()))
+}
+
+/// [`eliminate_dead_functions`], returning the original local index of every
+/// function it kept, in their new order (`None` when nothing was removed).
+/// `loom optimize --verify` maps the surviving functions back through it
+/// (#573), so a removed function is accounted for, not a counterexample.
+pub fn eliminate_dead_functions_kept(module: &mut Module) -> Result<Option<Vec<u32>>> {
     if let Some(ref global_bytes) = module.global_section_bytes {
         // Unparseable counts as "hazard present": guessing is the thing this guards.
         if global_section_has_func_refs(global_bytes).unwrap_or(true) {
-            return Ok(0);
+            return Ok(None);
         }
     }
     eliminate_dead_functions_inner(module)
@@ -945,7 +954,7 @@ fn global_section_has_func_refs(global_bytes: &[u8]) -> Result<bool> {
 /// Valid wasm, wrong behaviour, invisible to structural validation — the #196
 /// class, which cost a flight-control miscompile. Skipping an optimization
 /// costs bytes; getting this wrong costs correctness.
-fn eliminate_dead_functions_inner(module: &mut Module) -> Result<usize> {
+fn eliminate_dead_functions_inner(module: &mut Module) -> Result<Option<Vec<u32>>> {
     let num_imported_funcs = count_imported_functions(module);
     let total_funcs = num_imported_funcs + module.functions.len();
 
@@ -968,7 +977,7 @@ fn eliminate_dead_functions_inner(module: &mut Module) -> Result<usize> {
     // which functions are live. Conservatively keep all functions.
     // This handles test modules and library modules without explicit exports.
     if live.is_empty() {
-        return Ok(0);
+        return Ok(None);
     }
 
     // Element segments reference functions (indirect call targets).
@@ -986,7 +995,7 @@ fn eliminate_dead_functions_inner(module: &mut Module) -> Result<usize> {
                 for i in 0..total_funcs {
                     live.insert(i as u32);
                 }
-                return Ok(0);
+                return Ok(None);
             }
         }
     }
@@ -1022,7 +1031,7 @@ fn eliminate_dead_functions_inner(module: &mut Module) -> Result<usize> {
     }
 
     if dead_indices.is_empty() {
-        return Ok(0);
+        return Ok(None);
     }
 
     let eliminated = dead_indices.len();
@@ -1030,6 +1039,10 @@ fn eliminate_dead_functions_inner(module: &mut Module) -> Result<usize> {
     // Build remapping: old absolute index -> new absolute index
     // Dead functions are removed, so surviving functions shift down
     let dead_set: HashSet<usize> = dead_indices.iter().copied().collect();
+    let kept: Vec<u32> = (0..module.functions.len())
+        .filter(|i| !dead_set.contains(i))
+        .map(|i| i as u32)
+        .collect();
     let mut remap: HashMap<u32, u32> = HashMap::new();
     let mut new_local_idx = 0u32;
     for local_idx in 0..module.functions.len() {
@@ -1053,7 +1066,7 @@ fn eliminate_dead_functions_inner(module: &mut Module) -> Result<usize> {
     let new_element_section = match &module.element_section_bytes {
         Some(bytes) => match remapped_element_section(bytes, &remap) {
             Ok(rebuilt) => Some(rebuilt),
-            Err(_) => return Ok(0),
+            Err(_) => return Ok(None),
         },
         None => None,
     };
@@ -1126,7 +1139,8 @@ fn eliminate_dead_functions_inner(module: &mut Module) -> Result<usize> {
         }
     });
 
-    Ok(eliminated)
+    let _ = eliminated;
+    Ok(Some(kept))
 }
 
 /// #242 follow-up — drop `.debug_*` custom sections. DWARF line/info tables
