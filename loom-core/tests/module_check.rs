@@ -140,3 +140,122 @@ fn inlining_two_levels_deep_is_proven() {
         parse::parse_wat(&TWO_LEVELS_INLINED.replacen("i32.const 41", "i32.const 40", 1)).unwrap();
     assert_eq!(check_module(&original, &wrong, None).refuted, vec![0]);
 }
+
+/// A module that exercises every module-level part the check maps back:
+/// an import, a table with an element segment, a start function, a memory,
+/// a global, and a dead function between live ones.
+const MODULE_PARTS: &str = r#"
+(module
+  (import "env" "h" (func $h (result i32)))
+  (memory 1)
+  (global $g (mut i32) (i32.const 1))
+  (table 2 funcref)
+  (elem (i32.const 0) $a $b)
+  (func $s global.get $g drop)
+  (func $dead (result i32) i32.const 9)
+  (func $a (result i32) call $h)
+  (func $b (result i32) i32.const 2)
+  (start $s)
+  (export "a" (func $a)))
+"#;
+
+fn parts_with_dce() -> (loom_core::Module, loom_core::Module, Vec<u32>) {
+    let original = parse::parse_wat(MODULE_PARTS).unwrap();
+    let mut optimized = original.clone();
+    let kept = eliminate_dead_functions_kept(&mut optimized)
+        .unwrap()
+        .expect("$dead is removed");
+    (original, optimized, kept)
+}
+
+#[test]
+fn module_parts_map_back_through_dce() {
+    let (original, optimized, kept) = parts_with_dce();
+    assert_eq!(kept, vec![0, 2, 3]);
+    let check = check_module(&original, &optimized, Some(&kept));
+    assert!(check.verified(), "{check:?}");
+    assert_eq!((check.proven, check.removed), (3, 1));
+}
+
+fn module_level_failure(check: &loom_core::verify::ModuleCheck, what: &str) {
+    assert!(!check.verified(), "{what}: {check:?}");
+    assert!(
+        check
+            .unverified
+            .iter()
+            .any(|(i, r)| *i == MODULE_LEVEL && r.contains(what)),
+        "expected a module-level '{what}' finding: {check:?}"
+    );
+}
+
+#[test]
+fn a_changed_export_is_caught() {
+    let (original, mut optimized, kept) = parts_with_dce();
+    optimized.exports[0].name = "renamed".to_string();
+    module_level_failure(&check_module(&original, &optimized, Some(&kept)), "exports");
+}
+
+#[test]
+fn a_changed_start_function_is_caught() {
+    let (original, mut optimized, kept) = parts_with_dce();
+    optimized.start_function = Some(2);
+    module_level_failure(&check_module(&original, &optimized, Some(&kept)), "start");
+}
+
+#[test]
+fn a_changed_element_segment_is_caught() {
+    let (original, mut optimized, kept) = parts_with_dce();
+    // The element section of the same module with the two entries swapped.
+    let swapped = parse::parse_wat(&MODULE_PARTS.replace("$a $b)", "$b $a)")).unwrap();
+    let mut swapped_dce = swapped.clone();
+    eliminate_dead_functions_kept(&mut swapped_dce).unwrap();
+    optimized.element_section_bytes = swapped_dce.element_section_bytes.clone();
+    module_level_failure(&check_module(&original, &optimized, Some(&kept)), "element");
+    optimized.element_section_bytes = None;
+    module_level_failure(&check_module(&original, &optimized, Some(&kept)), "element");
+}
+
+#[test]
+fn changed_imports_types_memories_and_globals_are_caught() {
+    let (original, optimized, kept) = parts_with_dce();
+
+    let mut m = optimized.clone();
+    m.imports.clear();
+    module_level_failure(&check_module(&original, &m, Some(&kept)), "imports");
+
+    let mut m = optimized.clone();
+    m.types.push(loom_core::FunctionSignature {
+        params: vec![loom_core::ValueType::I64],
+        results: vec![],
+    });
+    module_level_failure(&check_module(&original, &m, Some(&kept)), "type section");
+
+    let mut m = optimized.clone();
+    m.memories[0].min = 2;
+    module_level_failure(&check_module(&original, &m, Some(&kept)), "memories");
+
+    let mut m = optimized.clone();
+    m.global_section_bytes = Some(vec![0]);
+    module_level_failure(&check_module(&original, &m, Some(&kept)), "global section");
+}
+
+#[test]
+fn a_map_that_does_not_fit_is_rejected() {
+    let (original, optimized, _) = parts_with_dce();
+    for bad in [vec![0u32, 2], vec![0, 3, 2], vec![0, 2, 9]] {
+        module_level_failure(
+            &check_module(&original, &optimized, Some(&bad)),
+            "index map",
+        );
+    }
+}
+
+#[test]
+fn a_changed_signature_is_refuted() {
+    let original = parse::parse_wat(WITH_DEAD).unwrap();
+    let mut changed = original.clone();
+    changed.functions[1].signature.results.clear();
+    changed.functions[1].instructions = vec![];
+    let check = check_module(&original, &changed, None);
+    assert_eq!(check.refuted, vec![1], "{check:?}");
+}
