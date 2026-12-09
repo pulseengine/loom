@@ -703,39 +703,9 @@ fn optimize_core_module(
         }
     }
 
-    // Phase 4 (v1.0.4 #70): async callback adapter optimization. Detects
-    // the meld P3 adapter shape and folds the discriminant-test + slow-path
-    // branch when the EXIT_OK path is statically determined. Same
-    // save-and-revert pattern as Phase 3: encode + validate; revert on
-    // mismatch.
-    {
-        let saved_functions = module.functions.clone();
-        match optimize_async_callback_adapters(&mut module) {
-            Ok(folded) if folded > 0 => match crate::encode::encode_wasm(&module) {
-                Ok(bytes) => {
-                    if let Err(e) = Validator::new_with_features(wasm_features_with_async())
-                        .validate_all(&bytes)
-                    {
-                        eprintln!("  Module invalid after 'async-adapter' (reverting): {}", e);
-                        crate::stats::record_revert("component:async_adapter/invalid");
-                        module.functions = saved_functions;
-                    } else {
-                        eprintln!("  Async-callback adapter: {} call site(s) folded", folded);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("  Encode failed after 'async-adapter' (reverting): {}", e);
-                    crate::stats::record_revert("component:async_adapter/encode-failed");
-                    module.functions = saved_functions;
-                }
-            },
-            Ok(_) => { /* no folds */ }
-            Err(e) => {
-                eprintln!("  Async-adapter pass skipped: {:?}", e);
-                module.functions = saved_functions;
-            }
-        }
-    }
+    // Phase 4 (an async-callback fold that assumed every lift returns
+    // EXIT_OK) was removed: it deleted the slow path without proving the
+    // lift's result, a miscompile.
 
     // Phase 4b (v1.0.5 #70 chain): compose the remaining five passes on
     // the post-detection IR. Same save-and-revert pattern as Phase 3/4:
@@ -1901,241 +1871,26 @@ fn is_block_safe_to_eliminate(block_type: &BlockType, body: &[Instruction]) -> b
 }
 
 // ============================================================================
-// Phase 4 (v1.0.4 #70): meld async callback adapter optimization
+// Phase 4b: async adapter pass chain
 // ============================================================================
 //
-// meld-fused P3 components emit a recognizable async-callback adapter shape:
+// Composes existing passes over meld's P3 adapter residue:
 //
-//   (func $caller
-//       ; ... arg prep producing [a, b, c] on stack
-//       local.get $arg_a
-//       local.get $arg_b
-//       local.get $arg_c
-//       call $async_lift_thunk      ;; lift import
-//       local.set $exit_code
-//       local.get $exit_code
-//       i32.const 0                 ;; EXIT_OK
-//       i32.eq
-//       if
-//           ;; fast path: caller continues
-//       else
-//           ;; slow path: schedule callback
-//       end
-//   )
-//
-// On a known-sync-completing lift (the common case for tiny `[async-lift]`
-// shims that meld emits when both sides share memory), `$exit_code` is
-// statically known to be 0. The slow path is unreachable; the if/else can
-// be replaced by the then-body alone. That single fold removes ~10
-// instructions per call site.
-//
-// We detect the pattern conservatively — exact instruction sequence, exact
-// EXIT_OK constant 0, exact ValueType::I32 — and fold by:
-//
-//   1. Removing the `i32.const 0; i32.eq; if/else` triplet (keeping the
-//      then_body inline).
-//   2. Folding away the `local.set; local.get` pair around `$exit_code`
-//      (its only consumer was the discriminant test, now gone).
-//
-// The transform is sound because:
-//   (a) `if/else` whose condition is statically known is a standard
-//       constant-folding rewrite — eliminating the dead arm is dead-code
-//       elimination, both already proven sound by the per-pass Z3 gate.
-//   (b) The `local.set; local.get` pair around `$exit_code` is byte-for-byte
-//       equivalent to no-op when the local has no other readers in the
-//       function body (we verify this via a read-count scan).
-//
-// We do NOT touch the lifted function itself, the element-section table,
-// or any state-machine handling. Future work: detect and inline the lift
-// when the inliner already has it, then composing with `directize`
-// produces a strictly-bigger fold (~30 instr → ~8 instr per call site).
-// That's the "six-pass chain" from the v1.0.3 roadmap. v1.0.4 lands the
-// first piece.
-
-/// Run the v1.0.4 async-callback-adapter pass on `module`. Returns the
-/// number of call sites folded. Conservative: skips the module entirely
-/// if any function contains an `Unknown` instruction.
-pub fn optimize_async_callback_adapters(module: &mut Module) -> Result<usize> {
-    for func in &module.functions {
-        if has_unknown_instructions(&func.instructions) {
-            return Ok(0);
-        }
-    }
-
-    let mut total_folded = 0;
-    for func in &mut module.functions {
-        total_folded += fold_async_callback_adapters_in_body(&mut func.instructions);
-    }
-    Ok(total_folded)
-}
-
-/// Walk a function body, fold every async-callback-adapter pattern, and
-/// recurse into nested Block/Loop/If bodies for inner patterns.
-fn fold_async_callback_adapters_in_body(instructions: &mut Vec<Instruction>) -> usize {
-    let mut folded = 0;
-
-    // Recurse first so inner blocks are considered for folding before we
-    // look at the outer sequence (matches the existing PR-M pattern).
-    for instr in instructions.iter_mut() {
-        match instr {
-            Instruction::Block { body, .. } | Instruction::Loop { body, .. } => {
-                folded += fold_async_callback_adapters_in_body(body);
-            }
-            Instruction::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                folded += fold_async_callback_adapters_in_body(then_body);
-                folded += fold_async_callback_adapters_in_body(else_body);
-            }
-            _ => {}
-        }
-    }
-
-    // Pattern: `Call(_); LocalSet(N); LocalGet(N); I32Const(0); I32Eq;
-    //          If { then_body, else_body }`.
-    //
-    // The `Call` represents `$async_lift_thunk` (we don't constrain its
-    // function index; meld's adapters can target any import index).
-    // `LocalSet(N); LocalGet(N)` is the EXIT_OK discriminant capture.
-    // `I32Const(0); I32Eq` is the EXIT_OK comparison. The if/else decides
-    // the fast-path vs slow-path branches.
-    //
-    // We additionally require that the local N is read EXACTLY ONCE in
-    // the entire function (the LocalGet immediately after the LocalSet).
-    // This prevents folding away a local that some later code might read.
-
-    let mut i = 0;
-    while i + 6 <= instructions.len() {
-        if let (
-            Instruction::Call(_),
-            Instruction::LocalSet(set_idx),
-            Instruction::LocalGet(get_idx),
-            Instruction::I32Const(zero),
-            Instruction::I32Eq,
-            Instruction::If { .. },
-        ) = (
-            &instructions[i],
-            &instructions[i + 1],
-            &instructions[i + 2],
-            &instructions[i + 3],
-            &instructions[i + 4],
-            &instructions[i + 5],
-        ) && set_idx == get_idx
-            && *zero == 0
-        {
-            let local_idx = *set_idx;
-            // Verify the local is read exactly once in the function body.
-            // (The single read is the LocalGet at position i+2; any other
-            // read would mean we'd lose the value by folding the set away.)
-            let reads = count_local_reads(instructions, local_idx);
-            if reads != 1 {
-                i += 1;
-                continue;
-            }
-
-            // Capture the if/else's bodies before we mutate.
-            let (then_body, else_body) = match &instructions[i + 5] {
-                Instruction::If {
-                    then_body,
-                    else_body,
-                    ..
-                } => (then_body.clone(), else_body.clone()),
-                _ => unreachable!("matched above"),
-            };
-
-            // The fold: keep only the original Call (for its side effects
-            // — pure-lift detection is for the future PR-K3-style work),
-            // then inline the then-body (fast path), discard everything
-            // else. We KEEP the Call because we cannot prove the lift is
-            // pure+no-trap without IPA, and the lift may have observable
-            // effects on the runtime's task table.
-            //
-            // For the conservative MVP, we DO NOT erase the Call. We fold
-            // away the discriminant capture + if/else, replacing the 5
-            // instructions (set; get; const 0; eq; if) with the then-body's
-            // contents inline.
-            let mut replacement: Vec<Instruction> = vec![instructions[i].clone()];
-            replacement.extend(then_body);
-
-            // Optional safety: detect that else_body is small (won't bloat
-            // if accidentally retained). The user can audit via stats.
-            let _else_size = else_body.len();
-
-            // Splice the 6-instruction pattern with our replacement.
-            instructions.splice(i..i + 6, replacement.iter().cloned());
-            folded += 1;
-
-            // Don't increment i — re-check from the same position in case
-            // the inlined then-body itself starts with the same pattern.
-            continue;
-        }
-        i += 1;
-    }
-
-    folded
-}
-
-/// Count how many times `local_idx` is read (via `LocalGet`) in `instructions`,
-/// recursing into nested control-flow bodies. Used to verify a fold is safe.
-fn count_local_reads(instructions: &[Instruction], local_idx: u32) -> usize {
-    let mut count = 0;
-    for instr in instructions {
-        match instr {
-            Instruction::LocalGet(i) if *i == local_idx => count += 1,
-            Instruction::LocalTee(i) if *i == local_idx => count += 1, // tee reads + writes
-            Instruction::Block { body, .. } | Instruction::Loop { body, .. } => {
-                count += count_local_reads(body, local_idx);
-            }
-            Instruction::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                count += count_local_reads(then_body, local_idx);
-                count += count_local_reads(else_body, local_idx);
-            }
-            _ => {}
-        }
-    }
-    count
-}
-
-// ============================================================================
-// Phase 4b (v1.0.5 #70 chain): six-pass orchestrator
-// ============================================================================
-//
-// After the v1.0.4 discriminant fold in `optimize_async_callback_adapters`
-// has shrunk the if/else triple, the remaining adapter residue is still
-// many instructions: the lifted thunk call, the EXIT_OK store/load, the
-// `task.return` shim global trip, and the `start_task` waitable-set init.
-//
-// The roadmap calls for a **six-pass chain** to grind these down:
-//
-//   1. detect the P3 adapter shape           [DONE — v1.0.4]
-//   2. inline `[async-lift]` thunks          (existing inliner)
-//   3. directize `call_indirect` through      (existing directize)
+//   1. inline `[async-lift]` thunks          (existing inliner)
+//   2. directize `call_indirect` through      (existing directize)
 //      the now-known const slot
-//   4. constant-propagate the EXIT discr.    (existing constant_folding)
-//   5. eliminate the dead slow-path arms     (existing eliminate_dead_code)
-//   5.5. forward the `task.return` shim       (new forward_global_shim, lib.rs)
-//   6. dead-store the waitable-set init       (existing eliminate_dead_stores)
+//   3. constant-propagate                     (existing constant_folding)
+//   4. eliminate dead arms                    (existing eliminate_dead_code)
+//   5. dead-store the waitable-set init       (existing eliminate_dead_stores)
 //
-// Each call is a no-op on functions that don't need it, so over-applying
-// is safe. Each pass carries its own Z3 verification gate
-// (`verify_or_revert`), so we don't need an additional cross-pass proof.
-// The orchestrator merely composes the existing passes in the right order
-// for the post-detection IR.
+// Each of these passes carries its own translation-validation gate
+// (`verify_or_revert`). Two earlier members were removed because they had
+// none and were unsound: a fold that assumed every lift returns EXIT_OK and
+// deleted the slow path, and `forward_global_shim`, which deleted a
+// `global.set` whose value other functions still read.
 
-/// Run the v1.0.5 six-pass chain on a post-detection module. Returns a
-/// **total opportunity count** — i.e., the sum of fold counts surfaced by
-/// the constituent passes. Conservative passes (inline / directize) return
-/// `Result<()>` so we approximate their contribution by counting the
-/// instructions removed before/after each one, plus the explicit count from
-/// `forward_global_shim`. The returned number is used by the caller only
-/// to decide whether to validate; the actual byte-level shrinkage is
-/// measured against the encoded output.
+/// Run the async adapter chain. Returns the number of instructions removed;
+/// the caller uses it only to decide whether to validate.
 pub fn run_async_chain_passes(module: &mut Module) -> Result<usize> {
     fn count_module_instructions(module: &Module) -> usize {
         fn count_recursive(instrs: &[Instruction]) -> usize {
@@ -2167,32 +1922,23 @@ pub fn run_async_chain_passes(module: &mut Module) -> Result<usize> {
 
     let before = count_module_instructions(module);
 
-    // Step 2: inline `[async-lift]` thunks — the inliner's heuristic
+    // Step 1: inline `[async-lift]` thunks — the inliner's heuristic
     // (small + few call sites) already covers async-lift shims.
     let _ = crate::optimize::inline_functions(module);
 
-    // Step 3: directize const-index `call_indirect`. After inlining, the
+    // Step 2: directize const-index `call_indirect`. After inlining, the
     // lifted thunk's `i32.const <slot>; call_indirect` is exposed for
     // direct rewriting.
     let _ = crate::optimize::directize(module);
 
-    // Step 4: constant-propagate the EXIT discriminant. If any nested
-    // If/Select survived step 1's fold (e.g., the slow-path arm contained
-    // its own EXIT check), this catches it.
+    // Step 3: constant-propagate where inlining exposed constants.
     let _ = crate::optimize::constant_folding(module);
 
-    // Step 5: eliminate the dead slow-path arms (now unreachable after
-    // constant folding flattened the discriminant test).
+    // Step 4: eliminate arms that constant folding made unreachable.
     let _ = crate::optimize::eliminate_dead_code(module);
 
-    // Step 5.5: forward the `task.return` global-shim pair. Recognizes
-    //     global.set $g
-    //     global.get $g
-    // and folds them when $g has exactly one writer module-wide.
-    let _ = crate::optimize::forward_global_shim(module);
-
-    // Step 6: dead-store eliminate the `start_task` waitable-set init.
-    // After steps 2-5, the local that captured the waitable-set handle
+    // Step 5: dead-store eliminate the `start_task` waitable-set init.
+    // After steps 1-4, the local that captured the waitable-set handle
     // has no readers and the store can go.
     let _ = crate::optimize::eliminate_dead_stores(module);
 
@@ -2205,42 +1951,6 @@ pub fn run_async_chain_passes(module: &mut Module) -> Result<usize> {
 mod async_adapter_tests {
     use super::*;
     use crate::{BlockType, Function, FunctionSignature, ValueType};
-
-    fn mk_caller_with_pattern() -> Function {
-        // The meld P3 adapter shape:
-        //   local.get 0           ;; arg
-        //   call $lift            ;; func 1 (the lift)
-        //   local.set 1           ;; capture exit code
-        //   local.get 1
-        //   i32.const 0           ;; EXIT_OK
-        //   i32.eq
-        //   if
-        //       i32.const 42      ;; fast path: return 42
-        //   else
-        //       i32.const -1      ;; slow path: return error
-        //   end
-        Function {
-            name: Some("caller".to_string()),
-            signature: FunctionSignature {
-                params: vec![ValueType::I32],
-                results: vec![ValueType::I32],
-            },
-            locals: vec![(1, ValueType::I32)], // 1 extra i32 local for exit_code
-            instructions: vec![
-                Instruction::LocalGet(0),
-                Instruction::Call(1),
-                Instruction::LocalSet(1),
-                Instruction::LocalGet(1),
-                Instruction::I32Const(0),
-                Instruction::I32Eq,
-                Instruction::If {
-                    block_type: BlockType::Value(ValueType::I32),
-                    then_body: vec![Instruction::I32Const(42)],
-                    else_body: vec![Instruction::I32Const(-1)],
-                },
-            ],
-        }
-    }
 
     fn mk_module(funcs: Vec<Function>) -> Module {
         Module {
@@ -2261,183 +1971,9 @@ mod async_adapter_tests {
         }
     }
 
-    #[test]
-    fn test_async_adapter_folds_simple_case() {
-        let module_funcs = vec![
-            // Placeholder for func 0
-            Function {
-                name: Some("lift".to_string()),
-                signature: FunctionSignature {
-                    params: vec![ValueType::I32],
-                    results: vec![ValueType::I32],
-                },
-                locals: vec![],
-                instructions: vec![Instruction::LocalGet(0)],
-            },
-            // The caller with the pattern
-            Function {
-                name: Some("lift_target".to_string()),
-                signature: FunctionSignature {
-                    params: vec![ValueType::I32],
-                    results: vec![ValueType::I32],
-                },
-                locals: vec![],
-                instructions: vec![Instruction::LocalGet(0)],
-            },
-            mk_caller_with_pattern(),
-        ];
-        let mut module = mk_module(module_funcs);
-        let folded = optimize_async_callback_adapters(&mut module).expect("apply");
-        assert_eq!(folded, 1, "single pattern site must fold");
-
-        // After fold, function 2's body is: [Call(1), I32Const(42)] — fast
-        // path inlined, slow-path arm gone.
-        let body = &module.functions[2].instructions;
-        let has_if = body.iter().any(|i| matches!(i, Instruction::If { .. }));
-        let has_eq = body.iter().any(|i| matches!(i, Instruction::I32Eq));
-        let has_set = body.iter().any(|i| matches!(i, Instruction::LocalSet(_)));
-        assert!(!has_if, "If must be gone after fold");
-        assert!(!has_eq, "I32Eq must be gone after fold");
-        assert!(!has_set, "LocalSet (exit-code capture) must be gone");
-        assert!(
-            body.iter().any(|i| matches!(i, Instruction::I32Const(42))),
-            "fast-path constant 42 must remain"
-        );
-        assert!(
-            !body.iter().any(|i| matches!(i, Instruction::I32Const(-1))),
-            "slow-path constant -1 must be gone"
-        );
-    }
-
-    #[test]
-    fn test_async_adapter_skips_when_local_read_multiple_times() {
-        // If the exit_code local is read more than once (e.g., the function
-        // returns it AFTER the if/else), we must NOT fold — that would
-        // lose the value.
-        let mut caller = mk_caller_with_pattern();
-        // Append an extra read of local 1 after the if/else.
-        caller.instructions.push(Instruction::LocalGet(1));
-        caller.instructions.push(Instruction::I32Add);
-
-        let module_funcs = vec![
-            Function {
-                name: Some("lift".to_string()),
-                signature: FunctionSignature {
-                    params: vec![ValueType::I32],
-                    results: vec![ValueType::I32],
-                },
-                locals: vec![],
-                instructions: vec![Instruction::LocalGet(0)],
-            },
-            Function {
-                name: Some("lift_target".to_string()),
-                signature: FunctionSignature {
-                    params: vec![ValueType::I32],
-                    results: vec![ValueType::I32],
-                },
-                locals: vec![],
-                instructions: vec![Instruction::LocalGet(0)],
-            },
-            caller,
-        ];
-        let mut module = mk_module(module_funcs);
-        let folded = optimize_async_callback_adapters(&mut module).expect("apply");
-        assert_eq!(
-            folded, 0,
-            "pattern must NOT fold when local is read after the if/else"
-        );
-    }
-
-    #[test]
-    fn test_async_adapter_skips_when_const_is_not_zero() {
-        // The discriminant compares against a NON-zero constant — not the
-        // EXIT_OK shape we recognize. Must not fold.
-        let mut caller = mk_caller_with_pattern();
-        // Mutate the I32Const(0) → I32Const(7).
-        for instr in caller.instructions.iter_mut() {
-            if let Instruction::I32Const(0) = instr {
-                *instr = Instruction::I32Const(7);
-                break;
-            }
-        }
-
-        let module_funcs = vec![
-            Function {
-                name: Some("lift".to_string()),
-                signature: FunctionSignature {
-                    params: vec![ValueType::I32],
-                    results: vec![ValueType::I32],
-                },
-                locals: vec![],
-                instructions: vec![Instruction::LocalGet(0)],
-            },
-            Function {
-                name: Some("lift_target".to_string()),
-                signature: FunctionSignature {
-                    params: vec![ValueType::I32],
-                    results: vec![ValueType::I32],
-                },
-                locals: vec![],
-                instructions: vec![Instruction::LocalGet(0)],
-            },
-            caller,
-        ];
-        let mut module = mk_module(module_funcs);
-        let folded = optimize_async_callback_adapters(&mut module).expect("apply");
-        assert_eq!(folded, 0, "non-zero discriminant must not fold");
-    }
-
-    #[test]
-    fn test_async_adapter_no_op_when_pattern_absent() {
-        // A normal function with no async-adapter pattern should be untouched.
-        let caller = Function {
-            name: Some("plain".to_string()),
-            signature: FunctionSignature {
-                params: vec![ValueType::I32],
-                results: vec![ValueType::I32],
-            },
-            locals: vec![],
-            instructions: vec![
-                Instruction::LocalGet(0),
-                Instruction::I32Const(1),
-                Instruction::I32Add,
-            ],
-        };
-        let before = caller.instructions.clone();
-        let mut module = mk_module(vec![caller]);
-        let folded = optimize_async_callback_adapters(&mut module).expect("apply");
-        assert_eq!(folded, 0, "no pattern → no folds");
-        assert_eq!(
-            module.functions[0].instructions, before,
-            "instructions unchanged"
-        );
-    }
-
     // ========================================================================
     // v1.0.5 #70 chain composition tests
     // ========================================================================
-
-    /// Helper: count all instructions in a function body, recursively.
-    fn count_instrs(instrs: &[Instruction]) -> usize {
-        let mut n = instrs.len();
-        for instr in instrs {
-            match instr {
-                Instruction::Block { body, .. } | Instruction::Loop { body, .. } => {
-                    n += count_instrs(body);
-                }
-                Instruction::If {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    n += count_instrs(then_body);
-                    n += count_instrs(else_body);
-                }
-                _ => {}
-            }
-        }
-        n
-    }
 
     /// A 30-instruction meld-shaped P3 async adapter:
     ///   - one tiny lift thunk function (4 instr)
@@ -2516,52 +2052,30 @@ mod async_adapter_tests {
     }
 
     #[test]
-    fn test_chain_compose_eliminates_full_adapter() {
+    fn test_chain_keeps_the_slow_path() {
+        // The chain used to start with a fold that assumed the lift returns
+        // EXIT_OK (0) and deleted the slow path. Nothing proves that, so the
+        // fold was removed: the slow-path constant -1 must survive.
         let mut module = mk_full_chain_module();
-        let before_caller = count_instrs(&module.functions[1].instructions);
+        let _ = run_async_chain_passes(&mut module).expect("chain compose");
 
-        // First: run the v1.0.4 detection pass.
-        let _ = optimize_async_callback_adapters(&mut module).expect("v1.0.4 fold");
-
-        // Then: compose the remaining five steps.
-        let _shrunk = run_async_chain_passes(&mut module).expect("chain compose");
-
-        let after_caller = count_instrs(&module.functions[1].instructions);
-
-        // The chain must actually shrink the caller — strict drop required.
-        assert!(
-            after_caller < before_caller,
-            "chain composition must shrink caller: before={} after={}",
-            before_caller,
-            after_caller
-        );
-
-        // Sanity: the I32Const(-1) slow-path branch must be gone (folded
-        // by the v1.0.4 discriminant pass).
         fn has_const_neg_one(instrs: &[Instruction]) -> bool {
-            for instr in instrs {
-                match instr {
-                    Instruction::I32Const(-1) => return true,
-                    Instruction::Block { body, .. } | Instruction::Loop { body, .. }
-                        if has_const_neg_one(body) =>
-                    {
-                        return true;
-                    }
-                    Instruction::If {
-                        then_body,
-                        else_body,
-                        ..
-                    } if (has_const_neg_one(then_body) || has_const_neg_one(else_body)) => {
-                        return true;
-                    }
-                    _ => {}
+            instrs.iter().any(|instr| match instr {
+                Instruction::I32Const(-1) => true,
+                Instruction::Block { body, .. } | Instruction::Loop { body, .. } => {
+                    has_const_neg_one(body)
                 }
-            }
-            false
+                Instruction::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => has_const_neg_one(then_body) || has_const_neg_one(else_body),
+                _ => false,
+            })
         }
         assert!(
-            !has_const_neg_one(&module.functions[1].instructions),
-            "slow-path constant -1 must be gone after the chain"
+            has_const_neg_one(&module.functions[1].instructions),
+            "the slow path depends on the lift's result and must be kept"
         );
     }
 

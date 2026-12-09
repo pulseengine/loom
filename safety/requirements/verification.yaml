@@ -1032,7 +1032,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- the_four_trapping_ops_match_a_spec_table
         - run: cargo test --release --lib -p loom-core --features verification -- slice_two_and_trap_gate_share_one_trap_rule
         - run: cargo test --release --lib -p loom-core --features verification -- tier2_slice2_div_obligations_are_routed_and_decided
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 575 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 565 passed'"
     status: verified
     release: v1.6.0
     tags: [v150, verification, solver-migration, traps]
@@ -1097,7 +1097,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_a_pure_call_is_not_a_constant
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_one_name_two_signatures_is_refused
         - run: cargo test --release --lib -p loom-core --features verification -- out_of_fragment_obligations_are_refused
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 575 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 565 passed'"
     status: verified
     release: v1.5.0
     tags: [v150, verification, solver-migration]
@@ -2304,3 +2304,27 @@ artifacts:
     links:
       - type: verifies
         target: REQ-3
+
+  - id: TEST-575-COMPONENT-SEMANTICS
+    type: feature
+    title: component optimization keeps each component's results (#575)
+    description: >
+      Two component passes without translation validation changed results: an
+      async-callback fold that assumed a call returns 0, and forward_global_shim,
+      which deleted a global write that another function read. Both are removed.
+      loom-core/tests/component_semantics_preserved.rs instantiates each
+      reproducer in wasmtime before and after optimize_component and requires
+      equal results for f(0) and f(5).
+    fields:
+      acceptance-criteria:
+        - "Given a call whose result selects a branch, optimize_component keeps both branches"
+        - "Given a global written in one function and read in another, optimize_component keeps the write"
+        - "Given main's component optimizer (1.5.4), both tests fail"
+    status: implemented
+    release: v1.6.0
+    tags: [verification, component-model, miscompile]
+    links:
+      - type: verifies
+        target: REQ-1
+      - type: verifies
+        target: REQ-11
