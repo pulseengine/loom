@@ -1,0 +1,14 @@
+# Required status checks on `main`: the intended set.
+#
+# Branch protection is what GitHub enforces; this file is what loom intends to
+# enforce. Reading branch protection needs an admin token, so nothing in CI
+# compares the two yet. Change both together.
+#
+# A context belongs here only if its job runs on every pull request against
+# main and cannot fail open: no `continue-on-error`, no workflow-level `paths`
+# filter. If main uses the merge queue, the job must also run on `merge_group`.
+#
+# One context per line, exactly as the job's `name:` reports it.
+Solver differential (both engines must agree)
+Rocq Formal Proofs
+Rivet Artifact Traceability
