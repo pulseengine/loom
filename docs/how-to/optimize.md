@@ -41,8 +41,6 @@ Input: c.wasm
   Running: dead-locals
   Running: vacuum-final
 ✓ Optimized in <n> ms
-🔏 Adding transformation attestation...
-✓ Attestation added to custom section
 📦 Encoding to WASM binary...
 ✓ Written to: c.loom.wasm
 
