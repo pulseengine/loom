@@ -48,9 +48,8 @@ enum Commands {
         #[arg(long)]
         verify: bool,
 
-        /// Add transformation attestation to output (for supply chain security)
-        /// Embeds a cryptographic audit trail in a custom section
-        /// Enabled by default; use --no-attestation to disable
+        /// Accepted for compatibility and has no effect: loom writes no
+        /// transformation attestation section yet (#576)
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         #[cfg(feature = "attestation")]
         attestation: bool,
@@ -340,60 +339,6 @@ fn count_constant_folds(module: &loom_core::Module) -> usize {
         }
     }
     count
-}
-
-/// Build transformation attestation for the optimization
-#[cfg(feature = "attestation")]
-fn build_attestation(
-    input_bytes: &[u8],
-    input_name: &str,
-    optimized_module: &loom_core::Module,
-    enabled_passes: &Option<Vec<&str>>,
-    verification_status: Option<bool>,
-) -> String {
-    use wsc_attestation::TransformationAttestationBuilder;
-
-    // Encode the optimized module to get its bytes for hashing
-    let output_bytes = loom_core::encode::encode_wasm(optimized_module).unwrap_or_default();
-
-    // Build the attestation
-    let mut builder =
-        TransformationAttestationBuilder::new_optimization("loom", env!("CARGO_PKG_VERSION"))
-            .add_input_unsigned(input_bytes, input_name);
-
-    // Add optimization parameters
-    let passes_str = enabled_passes
-        .as_ref()
-        .map(|p| p.join(","))
-        .unwrap_or_else(|| "all".to_string());
-    builder = builder.add_parameter("passes", serde_json::json!(passes_str));
-
-    // Add verification status if available
-    if let Some(verified) = verification_status {
-        builder = builder.add_parameter("z3_verified", serde_json::json!(verified));
-    }
-
-    // Add metadata about the optimization
-    builder = builder.add_metadata(
-        "instructions_before",
-        serde_json::json!(count_instructions_from_bytes(input_bytes)),
-    );
-    builder = builder.add_metadata(
-        "instructions_after",
-        serde_json::json!(count_instructions(optimized_module)),
-    );
-
-    // Build and serialize
-    let attestation = builder.build(&output_bytes, "output.wasm");
-    attestation.to_json().unwrap_or_else(|_| "{}".to_string())
-}
-
-/// Count instructions from raw WASM bytes (for attestation)
-#[cfg(feature = "attestation")]
-fn count_instructions_from_bytes(bytes: &[u8]) -> usize {
-    loom_core::parse::parse_wasm(bytes)
-        .map(|m| count_instructions(&m))
-        .unwrap_or(0)
 }
 
 /// Behavioral differential gate (#238). When enabled (`original` is `Some`),
@@ -1300,46 +1245,10 @@ fn optimize_command(
         return Ok(());
     }
 
-    // Add transformation attestation if enabled
-    #[cfg(feature = "attestation")]
-    let verification_status = if run_verify {
-        #[cfg(feature = "verification")]
-        {
-            // Check if Z3 verification passed
-            match loom_core::verify::verify_optimization(
-                original_module.as_ref().unwrap_or(&module),
-                &module,
-            ) {
-                Ok(true) => Some(true),
-                Ok(false) => Some(false),
-                Err(_) => None,
-            }
-        }
-        #[cfg(not(feature = "verification"))]
-        None
-    } else {
-        None
-    };
-
-    #[cfg(feature = "attestation")]
-    if add_attestation && !output_wat {
-        println!("🔏 Adding transformation attestation...");
-        let attestation = build_attestation(
-            &input_bytes,
-            &input,
-            &module,
-            &enabled_passes,
-            verification_status,
-        );
-        // Add attestation to custom sections
-        module.custom_sections.push((
-            wsc_attestation::TRANSFORMATION_ATTESTATION_SECTION.to_string(),
-            attestation.into_bytes(),
-        ));
-        println!("✓ Attestation added to custom section");
-    }
-    #[cfg(not(feature = "attestation"))]
-    let _ = add_attestation; // Suppress unused warning
+    // No attestation section is written: the encoder strips every `wsc.*`
+    // section, and a reproducible attestation is open work (#576). The flag
+    // is accepted so existing command lines keep working.
+    let _ = add_attestation;
 
     // Encode output
     let output_bytes = if output_wat {
