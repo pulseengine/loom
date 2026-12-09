@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-09
+
+Shipped-binary changes since 1.5.4. Component optimization in v1.0.4 through
+v1.5.4 could change what a component computes; both passes responsible are
+removed (#575, #578). `loom optimize --verify` checks every function and fails
+unless all are proven or removed by function DCE (#573, #574). `loom optimize`
+no longer claims an attestation it never wrote (#576, #579). Translation
+validation decides functions with loops exactly (#524). wasmtime 51.0.1 and
+serde_json 1.0.157 fix the listed advisories (#571, #572).
+
 ### Security
 
 - wasmtime 51.0.1 and cranelift-codegen 0.138.1 in both lockfiles (#571) fix RUSTSEC-2026-0633 to -0644, -0646, -0647 and -0648. serde_json 1.0.157 (#572) fixes RUSTSEC-2026-0649, -0650 and -0659.
