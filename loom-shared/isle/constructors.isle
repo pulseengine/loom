@@ -94,12 +94,19 @@
 
 (decl idivu64 (Value Value) Value)
 (extern constructor idivu64 idivu64)
+(extern extractor idivu64 idivu64_extract)
 
 (decl irems64 (Value Value) Value)
 (extern constructor irems64 irems64)
 
 (decl iremu64 (Value Value) Value)
 (extern constructor iremu64 iremu64)
+(extern extractor iremu64 iremu64_extract)
+
+;; The divisor of the division-narrowing rules: an i64.const in 1 ..= 2^32 - 1,
+;; matched as its low 32 bits. Extractor only.
+(decl narrow_divisor (Imm32) Value)
+(extern extractor narrow_divisor narrow_divisor_extract)
 
 (decl iand64 (Value Value) Value)
 (extern constructor iand64 iand64)

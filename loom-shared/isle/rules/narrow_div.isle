@@ -1,0 +1,34 @@
+;; LOOM - narrowing of unsigned 64-bit division by a constant (proof-carrying)
+;;
+;; An unsigned 64-bit division or remainder of a zero-extended 32-bit value by
+;; a constant c in 1 ..= 2^32 - 1 is the zero-extension of the 32-bit
+;; operation. `(narrow_divisor c)` matches such a constant as its low 32 bits.
+;;
+;; The live rewrite is in `rewrite_pure_impl` (loom-shared/src/lib.rs) and, at
+;; instruction level, `optimize::narrow_division` (loom-core). Proofs: the
+;; translation validator proves the equality for the constant at hand before
+;; it accepts a narrowed division (`verify::narrow_division_lemma_holds`);
+;; `verify_rules::verify_narrow_div_u_i64_const` and
+;; `verify_narrow_rem_u_i64_const` discharge the same obligation for a spread
+;; of constants.
+;;
+;; There is no rule for a variable divisor, `(idivu64 (i64_extend_i32_u a)
+;; (i64_extend_i32_u b))`. It would be sound, but its obligation relates a
+;; 64-bit divider to a 32-bit one for every divisor, which the solver does not
+;; decide; a rule without a discharged proof is not added.
+
+;; div_u(extend_i32_u(a), c) = extend_i32_u(div_u(a, c))
+;;
+;; Soundness: with A = zero_ext(32, a) below 2^32, the quotient A / c is at
+;; most A, so it fits in 32 bits and equals a / c. c is not zero, so neither
+;; side traps. Signed division has no such rule: extend_i32_u makes the
+;; dividend non-negative, which the 32-bit signed division does not see.
+(rule 101 (simplify (idivu64 (i64_extend_i32_u a) (narrow_divisor c)))
+      (i64_extend_i32_u (idivu32 a (iconst32 c))))
+
+;; rem_u(extend_i32_u(a), c) = extend_i32_u(rem_u(a, c))
+;;
+;; Soundness: the remainder A mod c is below c, so it fits in 32 bits and
+;; equals a mod c. Neither side traps.
+(rule 102 (simplify (iremu64 (i64_extend_i32_u a) (narrow_divisor c)))
+      (i64_extend_i32_u (iremu32 a (iconst32 c))))

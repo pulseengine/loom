@@ -496,6 +496,98 @@ pub fn verify_shift_left_right_not_identity_i32(n: u32) -> RuleProof {
 }
 
 // ============================================================================
+// Narrowing unsigned 64-bit division by a constant to 32 bits
+// ============================================================================
+//
+// `i64.div_u(extend_i32_u a, c)` → `extend_i32_u(i32.div_u a c)` for a
+// constant c in 1 ..= 2^32 - 1, and the same for `rem_u`. The rewrite is
+// `narrow_div_operands` in loom-shared and `optimize::narrow_division` in
+// loom-core.
+//
+// c is not zero, so neither side traps and the obligation is value equality.
+// It is discharged per constant: here for a spread of constants, and by the
+// translation validator for the constant at hand every time it accepts a
+// narrowed division (`verify::narrow_division_lemma_holds`).
+//
+// The statement for a variable divisor b (`zext(a) /u zext(b) =
+// zext(a /u b)` for b ≠ 0) is true but is not proven here: Z3 gave no answer
+// in nine minutes. No rewrite relies on it.
+
+/// The constants the narrowing proofs are run for: small ones, the two the
+/// benchmark divides by (60, 11), a power of two, and the extremes.
+#[cfg(feature = "verification")]
+pub const NARROW_DIV_PROOF_CONSTANTS: [u32; 9] =
+    [1, 3, 10, 11, 60, 1000, 65536, 0x7fff_ffff, 0xffff_ffff];
+
+/// Verify: `zext(a) /u c = zext(a /u c)` for every 32-bit `a`.
+#[cfg(feature = "verification")]
+pub fn verify_narrow_div_u_i64_const(c: u32) -> RuleProof {
+    let a = RuleTerm::new_const("a", 32);
+    prove_rule(
+        &format!("narrow_div_u_i64_const({})", c),
+        &a.zero_ext(32).udiv(&bv_u(c as u64, 64)),
+        &a.udiv(&bv_u(c as u64, 32)).zero_ext(32),
+        &format!("∀a: i32. zext(a) /u {} = zext(a /u {}) ✓", c, c),
+    )
+}
+
+/// Verify: `zext(a) %u c = zext(a %u c)` for every 32-bit `a`.
+#[cfg(feature = "verification")]
+pub fn verify_narrow_rem_u_i64_const(c: u32) -> RuleProof {
+    let a = RuleTerm::new_const("a", 32);
+    prove_rule(
+        &format!("narrow_rem_u_i64_const({})", c),
+        &a.zero_ext(32).urem(&bv_u(c as u64, 64)),
+        &a.urem(&bv_u(c as u64, 32)).zero_ext(32),
+        &format!("∀a: i32. zext(a) %u {} = zext(a %u {}) ✓", c, c),
+    )
+}
+
+/// NEGATIVE: signed division is not narrowed. `div_s(zext a, 60)` divides a
+/// non-negative number; `div_s(a, 60)` sees the sign bit of `a`.
+#[cfg(feature = "verification")]
+pub fn verify_narrow_div_s_i64_not_valid() -> RuleProof {
+    let a = RuleTerm::new_const("a", 32);
+    let sdiv =
+        |x: &RuleTerm, y: &RuleTerm| RuleTerm::Sdiv(Box::new(x.clone()), Box::new(y.clone()));
+    prove_rule_not_equiv(
+        "narrow_div_s_i64_NOT_valid",
+        &sdiv(&a.zero_ext(32), &bv_u(60, 64)),
+        &sdiv(&a, &bv_u(60, 32)).zero_ext(32),
+        "∃a: i32. zext(a) /s 60 ≠ zext(a /s 60)",
+    )
+}
+
+/// NEGATIVE: a dividend that is sign-extended, not zero-extended, is not
+/// narrowed: its upper 32 bits can be set.
+#[cfg(feature = "verification")]
+pub fn verify_narrow_div_u_sign_extended_not_valid() -> RuleProof {
+    let a = RuleTerm::new_const("a", 32);
+    prove_rule_not_equiv(
+        "narrow_div_u_sign_extended_NOT_valid",
+        &a.sign_ext(32).udiv(&bv_u(60, 64)),
+        &a.udiv(&bv_u(60, 32)).zero_ext(32),
+        "∃a: i32. sext(a) /u 60 ≠ zext(a /u 60)",
+    )
+}
+
+/// NEGATIVE: a constant divisor of 2^32 or more is not narrowed. Its low 32
+/// bits are a different number.
+#[cfg(feature = "verification")]
+pub fn verify_narrow_div_u_wide_constant_not_valid() -> RuleProof {
+    let a = RuleTerm::new_const("a", 32);
+    let c = bv_u(1u64 << 32 | 60, 64);
+    let lhs = a.zero_ext(32).udiv(&c);
+    let rhs = a.udiv(&c.extract(31, 0)).zero_ext(32);
+    prove_rule_not_equiv(
+        "narrow_div_u_wide_constant_NOT_valid",
+        &lhs,
+        &rhs,
+        "∃a: i32. zext(a) /u (2^32 + 60) ≠ zext(a /u 60)",
+    )
+}
+
+// ============================================================================
 // Combined Verification Suite
 // ============================================================================
 
@@ -549,10 +641,19 @@ pub fn verify_all_rules() -> VerifiedRuleSet {
         results.add_proof(verify_strength_reduction_mul_power2_i64(power));
     }
 
+    // Narrowing unsigned 64-bit division by a constant
+    for c in NARROW_DIV_PROOF_CONSTANTS {
+        results.add_proof(verify_narrow_div_u_i64_const(c));
+        results.add_proof(verify_narrow_rem_u_i64_const(c));
+    }
+
     // Negative proofs (showing invalid optimizations)
     for n in [1, 8, 16] {
         results.add_proof(verify_shift_left_right_not_identity_i32(n));
     }
+    results.add_proof(verify_narrow_div_s_i64_not_valid());
+    results.add_proof(verify_narrow_div_u_sign_extended_not_valid());
+    results.add_proof(verify_narrow_div_u_wide_constant_not_valid());
 
     results
 }
@@ -643,6 +744,30 @@ mod tests {
     fn test_i64_rules() {
         assert!(verify_add_zero_identity_i64().is_proven());
         assert!(verify_strength_reduction_mul_power2_i64(3).is_proven());
+    }
+
+    #[test]
+    fn test_narrow_div_rules() {
+        for c in NARROW_DIV_PROOF_CONSTANTS {
+            for proof in [
+                verify_narrow_div_u_i64_const(c),
+                verify_narrow_rem_u_i64_const(c),
+            ] {
+                assert!(proof.is_proven(), "{:?}", proof);
+            }
+        }
+    }
+
+    #[test]
+    fn test_narrow_div_negative_controls() {
+        // Each of these narrowings is wrong, and the solver must say so.
+        for proof in [
+            verify_narrow_div_s_i64_not_valid(),
+            verify_narrow_div_u_sign_extended_not_valid(),
+            verify_narrow_div_u_wide_constant_not_valid(),
+        ] {
+            assert!(proof.is_proven(), "{:?}", proof);
+        }
     }
 
     #[test]

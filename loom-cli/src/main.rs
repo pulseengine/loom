@@ -55,7 +55,7 @@ enum Commands {
         attestation: bool,
 
         /// Select specific optimization passes (comma-separated)
-        /// Available: directize,inline,precompute,constant-folding,canonicalize,peephole-synth,cse,advanced,branches,dce,merge-blocks,vacuum,simplify-locals,dead-stores,dead-locals,vacuum-final
+        /// Available: directize,inline,forward-carrier,narrow-div,dce-functions,precompute,constant-folding,canonicalize,peephole-synth,cse,advanced,branches,dce,merge-blocks,vacuum,simplify-locals,dead-stores,dead-locals,vacuum-final
         /// Example: --passes inline,constant-folding,dce
         /// Default: all passes
         #[arg(long, value_delimiter = ',')]
@@ -1034,6 +1034,17 @@ fn optimize_command(
             .context("Carrier forwarding failed")?;
         let after = count_instructions(&module);
         track_pass("forward-carrier", before, after);
+    }
+
+    // Narrow unsigned 64-bit division of zero-extended 32-bit values to 32
+    // bits. After forward-carrier, which can bring an `i64.extend_i32_u` to the
+    // division it feeds.
+    if should_run("narrow-div") {
+        println!("  Running: narrow-div");
+        let before = count_instructions(&module);
+        loom_core::optimize::narrow_division(&mut module).context("Division narrowing failed")?;
+        let after = count_instructions(&module);
+        track_pass("narrow-div", before, after);
     }
 
     // loom#228: whole-function (module-level) dead-function elimination.

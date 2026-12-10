@@ -30,6 +30,7 @@ fn main() {
         PathBuf::from("isle/constructors.isle"),
         PathBuf::from("isle/rules/constant_folding.isle"),
         PathBuf::from("isle/rules/seam_sroa.isle"),
+        PathBuf::from("isle/rules/narrow_div.isle"),
         PathBuf::from("isle/rules/default.isle"),
     ];
 
@@ -105,6 +106,9 @@ fn fix_extractor_ownership(code: &str) -> String {
         // these with owned `Value`; rewrite to `&Value` like the rest).
         "i32_wrap_i64_extract",
         "i64_extend_i32_u_extract",
+        "idivu64_extract",
+        "iremu64_extract",
+        "narrow_divisor_extract",
     ];
 
     for extractor in &extractors {

@@ -1032,7 +1032,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- the_four_trapping_ops_match_a_spec_table
         - run: cargo test --release --lib -p loom-core --features verification -- slice_two_and_trap_gate_share_one_trap_rule
         - run: cargo test --release --lib -p loom-core --features verification -- tier2_slice2_div_obligations_are_routed_and_decided
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 569 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 577 passed'"
     status: verified
     release: v1.6.0
     tags: [v150, verification, solver-migration, traps]
@@ -1097,7 +1097,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_a_pure_call_is_not_a_constant
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_one_name_two_signatures_is_refused
         - run: cargo test --release --lib -p loom-core --features verification -- out_of_fragment_obligations_are_refused
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 569 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 577 passed'"
     status: verified
     release: v1.5.0
     tags: [v150, verification, solver-migration]
@@ -2379,3 +2379,33 @@ artifacts:
         target: REQ-9
       - type: verifies
         target: REQ-4
+
+  - id: TEST-NARROW-DIV
+    type: feature
+    title: unsigned 64-bit division of a zero-extended value by a 32-bit constant runs as 32-bit division
+    description: >
+      The narrow-div pass rewrites i64.div_u and i64.rem_u to the i32 operation
+      on wrapped operands, zero-extended back, when the dividend is an
+      i64.extend_i32_u (directly, or through a non-parameter local whose every
+      write keeps it below 2^32) and the divisor is a constant in (0, 2^32).
+      The translation validator gives both forms the same term only after Z3
+      proves the per-constant lemma zext(a) op c = zext(a op32 c); inside loops
+      it uses the set of locals both functions keep below 2^32, computed as a
+      greatest fixpoint over the writes that preserve it.
+    fields:
+      method: automated-test
+      acceptance-criteria:
+        - "Given an i64.div_u or i64.rem_u of a zero-extended i32 by a constant below 2^32, the pass narrows it and the result matches the original in wasmtime"
+        - "Given a signed operation, a sign-extended operand, a divisor of 2^32 or more, an i64 parameter, or a local with one wider write, the output keeps the 64-bit operation"
+        - "Given a narrowed signed division or a rewrite that stops zero-extending the local, the validator rejects it"
+      steps:
+        - run: |
+            cargo test --release -p loom-core --test narrow_division
+        - run: |
+            cargo test --release --lib -p loom-core -- verify::
+    status: implemented
+    release: v1.7.0
+    tags: [verification, optimization]
+    links:
+      - type: verifies
+        target: REQ-1

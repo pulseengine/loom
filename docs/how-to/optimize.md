@@ -24,6 +24,7 @@ Input: c.wasm
   Running: directize
   Running: inline
   Running: forward-carrier
+  Running: narrow-div
   Running: dce-functions
   Running: precompute
   Running: constant-folding

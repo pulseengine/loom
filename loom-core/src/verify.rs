@@ -8834,6 +8834,9 @@ struct AcyclicCx {
     loops: LoopTable,
     /// Locals both functions have (the shorter local list).
     common_locals: usize,
+    /// Common locals whose upper 32 bits are zero in every reachable state of
+    /// both functions ([`shared_zero_extended_locals`]).
+    zext_locals: std::collections::BTreeSet<usize>,
     /// "o" or "p": names this side's own locals in loop summaries.
     side: &'static str,
 }
@@ -8986,6 +8989,100 @@ fn close_over_callees(
         }
         set.extend(new);
     }
+}
+
+/// The low 32 bits of a 64-bit term whose upper 32 bits Z3's simplifier
+/// reduces to the constant zero: a zero-extension, or a constant below 2^32.
+/// `None` for anything else.
+#[cfg(feature = "verification")]
+fn low_half_if_zero_extended(v: &BV) -> Option<BV> {
+    if v.get_size() != 64 {
+        return None;
+    }
+    let upper = z3::ast::Ast::simplify(&v.extract(63, 32));
+    (upper.as_u64() == Some(0)).then(|| z3::ast::Ast::simplify(&v.extract(31, 0)))
+}
+
+/// Whether the solver proves, for the constant divisor `c` (non-zero, below
+/// 2^32) and every 32-bit `a`:
+///
+/// `zext(a) /u c = zext(a /u c)`, or with `%u` when `rem`.
+///
+/// Decided once per (operation, constant) and remembered. A lemma the solver
+/// does not prove within its time limit is not used.
+///
+/// Only constant divisors are offered. The same statement with a variable
+/// divisor is true, but relating a 64-bit divider to a 32-bit one is beyond
+/// what Z3 decides here (no answer after nine minutes), so it is not relied
+/// on.
+#[cfg(feature = "verification")]
+fn narrow_division_lemma_holds(rem: bool, c: u32) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static PROVEN: OnceLock<Mutex<HashMap<(bool, u32), bool>>> = OnceLock::new();
+    if c == 0 {
+        return false;
+    }
+    let cache = PROVEN.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = cache.lock().ok().and_then(|m| m.get(&(rem, c)).copied()) {
+        return known;
+    }
+    let a = BV::new_const("narrow_division_lemma_a", 32);
+    let (wide_c, narrow_c) = (BV::from_u64(c as u64, 64), BV::from_u64(c as u64, 32));
+    let wide_a = a.zero_ext(32);
+    let (wide, narrow) = if rem {
+        (wide_a.bvurem(&wide_c), a.bvurem(&narrow_c))
+    } else {
+        (wide_a.bvudiv(&wide_c), a.bvudiv(&narrow_c))
+    };
+    let solver = Solver::new();
+    solver.assert(wide.eq(narrow.zero_ext(32)).not());
+    crate::stats::note_z3_check();
+    let proven = matches!(solver.check(), SatResult::Unsat);
+    if let Ok(mut m) = cache.lock() {
+        m.insert((rem, c), proven);
+    }
+    proven
+}
+
+/// The trap condition and value of an unsigned division or remainder, with
+/// both operands in the simplifier's normal form, when the solver should not
+/// see the instruction as written:
+///
+/// - `i64.div_u`/`i64.rem_u` of a dividend visibly below 2^32
+///   ([`low_half_if_zero_extended`]) by a non-zero constant below 2^32, once
+///   [`narrow_division_lemma_holds`] for that constant: the 32-bit operation
+///   on the low halves, zero-extended. Neither form traps;
+/// - `i32.div_u`/`i32.rem_u`: itself, on simplified operands, so that
+///   `wrap_i64(extend_i32_u(x))` as an operand is `x` here as well.
+///
+/// A division and its narrowed form then give the same term. `None` for
+/// every other instruction and every other 64-bit division.
+#[cfg(feature = "verification")]
+fn narrow_unsigned_division(instr: &Instruction, lhs: &BV, rhs: &BV) -> Option<(Bool, BV)> {
+    let rem = match instr {
+        Instruction::I32DivU | Instruction::I64DivU => false,
+        Instruction::I32RemU | Instruction::I64RemU => true,
+        _ => return None,
+    };
+    let wide = matches!(instr, Instruction::I64DivU | Instruction::I64RemU);
+    let (a, b) = if wide {
+        let a = low_half_if_zero_extended(lhs)?;
+        let b = low_half_if_zero_extended(rhs)?;
+        let c = u32::try_from(b.as_u64()?).ok()?;
+        if !narrow_division_lemma_holds(rem, c) {
+            return None;
+        }
+        (a, b)
+    } else {
+        if lhs.get_size() != 32 || rhs.get_size() != 32 {
+            return None;
+        }
+        (z3::ast::Ast::simplify(lhs), z3::ast::Ast::simplify(rhs))
+    };
+    let trap = b.eq(BV::from_u64(0, 32));
+    let value = if rem { a.bvurem(&b) } else { a.bvudiv(&b) };
+    Some((trap, if wide { value.zero_ext(32) } else { value }))
 }
 
 /// Record that the current path traps when `cond` holds, and continue on the
@@ -9974,6 +10071,19 @@ fn exec_acyclic(
                 }
                 let rhs = state.stack[n - 1].clone();
                 let lhs = state.stack[n - 2].clone();
+                // An unsigned 64-bit division of a value visibly below 2^32
+                // by a constant is encoded as the 32-bit division, once the
+                // solver has proven the two equal for that constant. A
+                // division and its narrowed form then give the same term
+                // inside the function's obligation, which would otherwise
+                // carry a 64-bit divider through every path condition.
+                if let Some(narrowed) = narrow_unsigned_division(instr, &lhs, &rhs) {
+                    let (trap, value) = narrowed;
+                    acyclic_trap_if(state, cx, Cond::of(trap));
+                    state.stack.truncate(n - 2);
+                    state.stack.push(value);
+                    continue;
+                }
                 let w = rhs.get_size();
                 let mut trap = rhs.eq(BV::from_u64(0, w));
                 // Signed division overflows (and traps) on MIN / -1; signed
@@ -10407,6 +10517,7 @@ fn encode_acyclic_function(
     by_body: &std::collections::HashSet<u32>,
     loops: &LoopTable,
     common_locals: usize,
+    zext_locals: &std::collections::BTreeSet<usize>,
     side: &'static str,
 ) -> Result<AcyclicObservation> {
     if !is_acyclic_modelable_body(&func.instructions) {
@@ -10482,6 +10593,7 @@ fn encode_acyclic_function(
         by_body: by_body.clone(),
         loops: loops.clone(),
         common_locals,
+        zext_locals: zext_locals.clone(),
         side,
     };
     exec_acyclic(&func.instructions, &mut state, &mut labels, ctx, 0, &mut cx)?;
@@ -10545,6 +10657,184 @@ fn encode_acyclic_function(
         globals: ret_globals,
         memory: ret_memory,
     })
+}
+
+/// The i64 locals of `func` that hold a zero-extended 32-bit value in every
+/// state the function can reach (their upper 32 bits are always zero).
+///
+/// The set is the largest set `S` of non-parameter i64 locals such that every
+/// `local.set`/`local.tee` of a local in `S`, anywhere in the body, directly
+/// follows in the same instruction sequence one of:
+///
+/// - `i64.extend_i32_u`, or an `i64.const` below 2^32;
+/// - `i64.const c; i64.rem_u` with `0 < c < 2^32`: the remainder is below `c`;
+/// - `local.get k; i64.const c; i64.div_u` with `k` in `S`: the quotient is at
+///   most the dividend, which is below 2^32.
+///
+/// Why that is an invariant: a non-parameter local starts at zero, so every
+/// local in `S` is below 2^32 at entry. The instructions of each pattern are
+/// not control instructions, so they run in sequence right before the write,
+/// and the value written is below 2^32 whenever the locals in `S` are. No
+/// other instruction writes a local. So the property holds at entry and every
+/// step keeps it, from any state in which it holds. `S` is computed by
+/// starting from every candidate and removing a local whose writes do not all
+/// match, until nothing changes.
+///
+/// Parameters are never listed: their first value is the caller's.
+#[cfg(feature = "verification")]
+pub(crate) fn zero_extended_locals(func: &Function) -> std::collections::BTreeSet<usize> {
+    use std::collections::BTreeSet;
+    fn below_2_32(c: &i64) -> bool {
+        (*c as u64) >> 32 == 0
+    }
+    fn narrow_write(body: &[Instruction], i: usize, set: &BTreeSet<usize>) -> bool {
+        let at = |back: usize| i.checked_sub(back).map(|j| &body[j]);
+        match (at(3), at(2), at(1)) {
+            (_, _, Some(Instruction::I64ExtendI32U)) => true,
+            (_, _, Some(Instruction::I64Const(c))) => below_2_32(c),
+            (_, Some(Instruction::I64Const(c)), Some(Instruction::I64RemU)) => {
+                *c != 0 && below_2_32(c)
+            }
+            (
+                Some(Instruction::LocalGet(k)),
+                Some(Instruction::I64Const(_)),
+                Some(Instruction::I64DivU),
+            ) => set.contains(&(*k as usize)),
+            _ => false,
+        }
+    }
+    fn scan(body: &[Instruction], set: &BTreeSet<usize>, out: &mut BTreeSet<usize>) {
+        for (i, instr) in body.iter().enumerate() {
+            match instr {
+                Instruction::LocalSet(n) | Instruction::LocalTee(n) => {
+                    if !narrow_write(body, i, set) {
+                        out.insert(*n as usize);
+                    }
+                }
+                Instruction::Block { body, .. } | Instruction::Loop { body, .. } => {
+                    scan(body, set, out)
+                }
+                Instruction::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    scan(then_body, set, out);
+                    scan(else_body, set, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let params = func.signature.params.len();
+    let mut set: BTreeSet<usize> = local_types(func)
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| *i >= params && **t == crate::ValueType::I64)
+        .map(|(i, _)| i)
+        .collect();
+    loop {
+        let mut wider = BTreeSet::new();
+        scan(&func.instructions, &set, &mut wider);
+        let before = set.len();
+        set.retain(|i| !wider.contains(i));
+        if set.len() == before {
+            return set;
+        }
+    }
+}
+
+/// The zero-extended-locals analysis accepts exactly the writes it can show
+/// stay below 2^32.
+#[cfg(all(test, feature = "verification"))]
+mod zero_extended_locals_tests {
+    use super::*;
+
+    fn zext(body: &str) -> Vec<usize> {
+        let wat = format!("(module (func (param i32) (local i64 i64 i64) {body}))");
+        let m = crate::parse::parse_wat(&wat).expect("parse");
+        zero_extended_locals(&m.functions[0]).into_iter().collect()
+    }
+
+    #[test]
+    fn untouched_and_extended_locals_are_listed() {
+        assert_eq!(zext(""), vec![1, 2, 3]);
+        assert_eq!(
+            zext("local.get 0 i64.extend_i32_u local.set 1"),
+            vec![1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn a_quotient_of_a_listed_local_is_listed() {
+        let body = "local.get 0 i64.extend_i32_u local.set 1 \
+                    local.get 1 i64.const 60 i64.div_u local.set 2";
+        assert_eq!(zext(body), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_quotient_of_an_unlisted_local_is_not() {
+        let body = "i64.const -1 local.set 1 \
+                    local.get 1 i64.const 60 i64.div_u local.set 2";
+        assert_eq!(zext(body), vec![3]);
+    }
+
+    #[test]
+    fn a_cycle_through_a_wide_write_drops_both() {
+        // 2 is a quotient of 1, and 1 is written wide from 2: neither stays.
+        let body = "local.get 1 i64.const 3 i64.div_u local.set 2 \
+                    local.get 2 i64.const 1 i64.add local.set 1";
+        assert_eq!(zext(body), vec![3]);
+    }
+
+    #[test]
+    fn a_remainder_by_a_small_constant_is_listed_and_others_are_not() {
+        assert_eq!(
+            zext("i64.const -1 i64.const 11 i64.rem_u local.set 1"),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            zext("i64.const -1 i64.const 0 i64.rem_u local.set 1"),
+            vec![2, 3]
+        );
+        assert_eq!(
+            zext("i64.const -1 i64.const 4294967296 i64.rem_u local.set 1"),
+            vec![2, 3]
+        );
+        assert_eq!(
+            zext("i64.const -1 i64.const 11 i64.rem_s local.set 1"),
+            vec![2, 3]
+        );
+    }
+
+    #[test]
+    fn a_signed_quotient_is_not_listed() {
+        let body = "local.get 0 i64.extend_i32_u local.set 1 \
+                    local.get 1 i64.const 60 i64.div_s local.set 2";
+        assert_eq!(zext(body), vec![1, 3]);
+    }
+}
+
+/// The locals both functions keep zero-extended ([`zero_extended_locals`]),
+/// among the locals they share. A loop header state and a loop summary give
+/// these locals a 32-bit value, zero-extended, instead of an arbitrary one.
+///
+/// Both functions must keep the property, not only the original: each
+/// encoding then reaches every loop with these locals below 2^32 on its own
+/// account, so the header states the per-iteration proof leaves out are
+/// states neither function is ever in, and a loop started from a state it
+/// does cover ends in one.
+#[cfg(feature = "verification")]
+fn shared_zero_extended_locals(
+    original: &Function,
+    optimized: &Function,
+    common: usize,
+) -> std::collections::BTreeSet<usize> {
+    let p = zero_extended_locals(optimized);
+    zero_extended_locals(original)
+        .into_iter()
+        .filter(|i| *i < common && p.contains(i))
+        .collect()
 }
 
 /// A loop's place in its function: its pre-order index (which pairs it with
@@ -10701,6 +10991,7 @@ fn run_loop_iteration(
     by_body: &std::collections::HashSet<u32>,
     table: &LoopTable,
     common: usize,
+    zext_locals: &std::collections::BTreeSet<usize>,
     side: &'static str,
 ) -> Result<IterOutcome> {
     let body = match site {
@@ -10717,7 +11008,13 @@ fn run_loop_iteration(
             } else {
                 format!("loop{}_{}extra{}", k, side, i)
             };
-            BV::new_const(name, bv_width_for_value_type(*t))
+            if zext_locals.contains(&i) {
+                // Every header state either function reaches has this local
+                // below 2^32: any 32-bit value, zero-extended.
+                BV::new_const(name, 32).zero_ext(32)
+            } else {
+                BV::new_const(name, bv_width_for_value_type(*t))
+            }
         })
         .collect();
     let globals: Vec<BV> = ctx
@@ -10762,6 +11059,7 @@ fn run_loop_iteration(
         by_body: by_body.clone(),
         loops: table.clone(),
         common_locals: common,
+        zext_locals: zext_locals.clone(),
         side,
     };
     let mut state = AcyclicState {
@@ -10980,7 +11278,16 @@ fn exec_loop_summary(
     let mut new_locals = Vec::with_capacity(state.locals.len());
     for (i, l) in state.locals.iter().enumerate() {
         let s = Sort::bitvector(l.get_size());
-        if i < n {
+        if i < n && cx.zext_locals.contains(&i) {
+            // The loop leaves this local below 2^32 whatever it does.
+            new_locals.push(
+                bv(apply(
+                    format!("xloop{}_local{}", k, i),
+                    &Sort::bitvector(32),
+                ))?
+                .zero_ext(32),
+            );
+        } else if i < n {
             new_locals.push(bv(apply(format!("xloop{}_local{}", k, i), &s))?);
         } else {
             // This side's own local: a function of the entry state and its
@@ -11309,6 +11616,7 @@ fn verify_acyclic_equivalence_with_backend(
         };
         let table_o = table(&sites_o);
         let table_p = table(&sites_p);
+        let zext = shared_zero_extended_locals(original, optimized, common);
         for ((site_o, info_o), (site_p, info_p)) in sites_o.iter().zip(sites_p.iter()) {
             if info_o != info_p {
                 return Err(anyhow!(
@@ -11317,10 +11625,10 @@ fn verify_acyclic_equivalence_with_backend(
                 ));
             }
             let it_o = run_loop_iteration(
-                original, site_o, info_o, ctx, &by_body, &table_o, common, "o",
+                original, site_o, info_o, ctx, &by_body, &table_o, common, &zext, "o",
             )?;
             let it_p = run_loop_iteration(
-                optimized, site_p, info_p, ctx, &by_body, &table_p, common, "p",
+                optimized, site_p, info_p, ctx, &by_body, &table_p, common, &zext, "p",
             )?;
             if !decide_same(loop_iterations_same(&it_o, &it_p, common)?, backend)? {
                 revert_note(format_args!(
@@ -11331,8 +11639,8 @@ fn verify_acyclic_equivalence_with_backend(
             }
         }
 
-        let o = encode_acyclic_function(original, ctx, &by_body, &table_o, common, "o")?;
-        let p = encode_acyclic_function(optimized, ctx, &by_body, &table_p, common, "p")?;
+        let o = encode_acyclic_function(original, ctx, &by_body, &table_o, common, &zext, "o")?;
+        let p = encode_acyclic_function(optimized, ctx, &by_body, &table_p, common, &zext, "p")?;
         decide_same(acyclic_same(&o, &p)?, backend)
     })
 }
@@ -11976,8 +12284,9 @@ mod tests {
             // These fixtures are loop-free, so there are no loop summaries.
             let no_loops = LoopTable::new();
             let common = local_types(fa).len().min(local_types(fb).len());
-            let ra = encode_acyclic_function(fa, &ctx_a, &by_body, &no_loops, common, "o")?;
-            let rb = encode_acyclic_function(fb, &ctx_b, &by_body, &no_loops, common, "p")?;
+            let none = std::collections::BTreeSet::new();
+            let ra = encode_acyclic_function(fa, &ctx_a, &by_body, &no_loops, common, &none, "o")?;
+            let rb = encode_acyclic_function(fb, &ctx_b, &by_body, &no_loops, common, &none, "p")?;
             let same = match acyclic_same(&ra, &rb)? {
                 Cond::True => return Ok(true),
                 Cond::False => return Ok(false),
