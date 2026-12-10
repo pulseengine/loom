@@ -3685,7 +3685,6 @@ mod disabled_feature_coverage_tests {
         crate::Module {
             functions,
             memories: vec![],
-            memory_page_log2: vec![],
             tables: vec![],
             globals: vec![],
             types: vec![],
