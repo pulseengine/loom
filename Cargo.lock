@@ -1054,7 +1054,9 @@ dependencies = [
  "loom-isle",
  "loom-testing",
  "serde_json",
+ "sha2 0.10.9",
  "wasmparser 0.261.0",
+ "wat",
  "wsc-attestation",
 ]
 
