@@ -182,6 +182,11 @@ pub struct Memory {
     pub shared: bool,
     /// Memory64 flag (true for 64-bit addressing)
     pub memory64: bool,
+    /// log2 of the page size in bytes, from the custom-page-sizes proposal
+    /// (`(pagesize 1)` is `Some(0)`). `None` is the default 64 KiB page and is
+    /// written back as no page-size field, so default modules round-trip
+    /// byte for byte. `memory.size` and `memory.grow` count these pages.
+    pub page_size_log2: Option<u32>,
 }
 
 /// Table definition (Phase 23: Component Model Support)
@@ -958,6 +963,9 @@ pub mod parse {
         let mut inflated = WasmFeatures::default().inflate();
         inflated.cm_async = true;
         inflated.cm_async_stackful = true;
+        // Custom page sizes (meld --memory-page-size 1, issue 457). The page
+        // size is kept on Memory and written back; the verifier sizes memory by it.
+        inflated.custom_page_sizes = true;
         // `cm_async_builtins` was removed in wasmparser 0.251 (folded into the
         // cm_async feature set); the two flags above cover it (#198).
         WasmFeatures::from_inflated(inflated)
@@ -1032,6 +1040,7 @@ pub mod parse {
                                 max: mem_type.maximum,
                                 shared: mem_type.shared,
                                 memory64: mem_type.memory64,
+                                page_size_log2: mem_type.page_size_log2,
                             }),
                             wasmparser::TypeRef::Global(global_type) => ImportKind::Global {
                                 value_type: convert_valtype(global_type.content_type)?,
@@ -1072,6 +1081,7 @@ pub mod parse {
                             max: memory.maximum,
                             shared: memory.shared,
                             memory64: memory.memory64,
+                            page_size_log2: memory.page_size_log2,
                         });
                     }
                 }
@@ -1983,8 +1993,12 @@ pub mod encode {
     /// `loom optimize` emitted a module that no validator would accept while
     /// printing a success message. A guarantee reachable only from a function
     /// nobody calls is prose, not a guarantee.
+    ///
+    /// It accepts the same features the parser does (custom page sizes
+    /// included, #457), so a module loom can read is not rejected on output.
     pub fn validate_output_bytes(bytes: &[u8]) -> Result<()> {
-        wasmparser::validate(bytes)
+        wasmparser::Validator::new_with_features(crate::parse::wasm_features_with_async())
+            .validate_all(bytes)
             .map(|_| ())
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
@@ -2054,7 +2068,7 @@ pub mod encode {
                         maximum: mem.max,
                         memory64: mem.memory64,
                         shared: mem.shared,
-                        page_size_log2: None,
+                        page_size_log2: mem.page_size_log2,
                     }),
                     ImportKind::Global {
                         value_type,
@@ -2130,7 +2144,7 @@ pub mod encode {
                     maximum: memory.max,
                     memory64: memory.memory64,
                     shared: memory.shared,
-                    page_size_log2: None,
+                    page_size_log2: memory.page_size_log2,
                 };
                 memories.memory(memory_type);
             }
@@ -7504,7 +7518,7 @@ pub mod optimize {
         // indicates a pass bug to chase and is expected to be rare — hence the
         // loud diagnostic.
         let optimized_valid = match crate::encode::encode_wasm(module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !optimized_valid {
@@ -7669,7 +7683,7 @@ pub mod optimize {
         // back. A skipped proof must mean "don't transform", never "transform
         // unchecked" (REQ-5).
         let structurally_valid = match crate::encode::encode_wasm(module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !structurally_valid {
@@ -9164,7 +9178,7 @@ pub mod optimize {
         // vacuum pass back to the pre-pass snapshot: a skipped proof must mean
         // "don't transform", never "transform unchecked" (REQ-5).
         let structurally_valid = match crate::encode::encode_wasm(module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !structurally_valid {
@@ -9593,7 +9607,7 @@ pub mod optimize {
         // back. A skipped proof must mean "don't transform", never "transform
         // unchecked" (REQ-5).
         let structurally_valid = match crate::encode::encode_wasm(module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !structurally_valid {
@@ -15156,7 +15170,7 @@ pub mod optimize {
             // inlines proven in earlier iterations (they are in the snapshot).
             if kept_any {
                 let structurally_valid = match crate::encode::encode_wasm(module) {
-                    Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+                    Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
                     Err(_) => false,
                 };
                 if !structurally_valid {
@@ -19253,12 +19267,14 @@ mod tests {
                     max: None,
                     shared: false,
                     memory64: false,
+                    page_size_log2: None,
                 },
                 crate::Memory {
                     min: 1,
                     max: None,
                     shared: false,
                     memory64: false,
+                    page_size_log2: None,
                 },
             ],
             tables: vec![],
@@ -22721,11 +22737,11 @@ mod tests {
 
         // The gate's detector: encode + authoritative validate.
         let valid_ok = match encode::encode_wasm(&valid) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         let invalid_ok = match encode::encode_wasm(&invalid) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         assert!(valid_ok, "control: the valid module must validate");
@@ -22740,7 +22756,7 @@ mod tests {
         let mut module = invalid.clone();
         let original = valid.clone();
         let structurally_valid = match encode::encode_wasm(&module) {
-            Ok(bytes) => wasmparser::validate(&bytes).is_ok(),
+            Ok(bytes) => crate::encode::validate_output_bytes(&bytes).is_ok(),
             Err(_) => false,
         };
         if !structurally_valid {

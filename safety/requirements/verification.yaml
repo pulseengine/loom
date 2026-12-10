@@ -1032,7 +1032,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- the_four_trapping_ops_match_a_spec_table
         - run: cargo test --release --lib -p loom-core --features verification -- slice_two_and_trap_gate_share_one_trap_rule
         - run: cargo test --release --lib -p loom-core --features verification -- tier2_slice2_div_obligations_are_routed_and_decided
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 565 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 569 passed'"
     status: verified
     release: v1.6.0
     tags: [v150, verification, solver-migration, traps]
@@ -1097,7 +1097,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_a_pure_call_is_not_a_constant
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_one_name_two_signatures_is_refused
         - run: cargo test --release --lib -p loom-core --features verification -- out_of_fragment_obligations_are_refused
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 565 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 569 passed'"
     status: verified
     release: v1.5.0
     tags: [v150, verification, solver-migration]
@@ -2353,3 +2353,29 @@ artifacts:
     links:
       - type: verifies
         target: REQ-3
+  - id: TEST-457-CUSTOM-PAGE-SIZES
+    type: feature
+    title: modules with one-byte pages are optimized and verified with the declared page size (#457)
+    description: >
+      loom parses memories declared with the custom-page-sizes proposal
+      (`(pagesize 1)`, as meld --memory-page-size 1 writes them), keeps the page
+      size on Memory and writes it back. Default 64 KiB memories are still written
+      without a page-size field. The exact verifier sizes each memory as pages
+      shifted by its page size: the out-of-bounds bound of loads, stores and bulk
+      operations, the memory.grow limit (65536 pages of 64 KiB, 2^32 - 1 one-byte
+      pages) and the page-range assumption. Before, those were fixed at 64 KiB.
+      With one-byte pages that would accept a rewrite that is only equivalent
+      when the memory size is a multiple of 64 KiB.
+    fields:
+      acceptance-criteria:
+        - "Given a (pagesize 1) module, loom optimize writes it back with the same page size, min and max, and the output validates"
+        - "Given a rewrite equivalent only under 64 KiB pages (a byte load at 65535 against a trap on memory.size == 0, a 70000-page grow against -1), the validator accepts it for a 64 KiB memory and rejects it for a one-byte-page memory"
+        - "Given the size and limit helpers hardwired to 64 KiB, loom-core/tests/custom_page_sizes.rs and verify::page_size_tests_457 fail"
+    status: implemented
+    release: v1.7.0
+    tags: [verification, spec-coverage, meld]
+    links:
+      - type: verifies
+        target: REQ-9
+      - type: verifies
+        target: REQ-4

@@ -310,7 +310,7 @@ pub fn optimize_module_islands(module: &Module, configs: &[IslandConfig]) -> Res
     for r in results {
         match r {
             Ok(island) => {
-                if wasmparser::validate(&island.encoded).is_ok() {
+                if crate::encode::validate_output_bytes(&island.encoded).is_ok() {
                     winners.push(island);
                 } else {
                     errors.push(format!(
