@@ -2149,6 +2149,42 @@ pub fn i64_extend_i32_u_extract(val: &Value) -> Option<Value> {
     }
 }
 
+/// Extractor for i64.div_u, for the division-narrowing rule's left side.
+pub fn idivu64_extract(val: &Value) -> Option<(Value, Value)> {
+    match val.0.as_ref() {
+        ValueData::I64DivU { lhs, rhs } => Some((lhs.clone(), rhs.clone())),
+        _ => None,
+    }
+}
+
+/// Extractor for i64.rem_u, for the remainder-narrowing rule's left side.
+pub fn iremu64_extract(val: &Value) -> Option<(Value, Value)> {
+    match val.0.as_ref() {
+        ValueData::I64RemU { lhs, rhs } => Some((lhs.clone(), rhs.clone())),
+        _ => None,
+    }
+}
+
+/// Extractor for the divisor of the division-narrowing rules: an `i64.const`
+/// in 1 ..= 2^32 - 1, as its low 32 bits.
+pub fn narrow_divisor_extract(val: &Value) -> Option<Imm32> {
+    match val.0.as_ref() {
+        ValueData::I64Const { val } => {
+            let c = val.value() as u64;
+            (c != 0 && c >> 32 == 0).then_some(Imm32(c as u32 as i32))
+        }
+        _ => None,
+    }
+}
+
+/// The 32-bit operands of an unsigned 64-bit division or remainder of an
+/// `i64.extend_i32_u` by a constant in 1 ..= 2^32 - 1.
+fn narrow_div_operands(lhs: &Value, rhs: &Value) -> Option<(Value, Value)> {
+    let a = i64_extend_i32_u_extract(lhs)?;
+    let c = narrow_divisor_extract(rhs)?;
+    Some((a, iconst32(c)))
+}
+
 // ============================================================================
 // Float-to-Integer Truncation Constructors (trapping)
 // ============================================================================
@@ -4073,7 +4109,12 @@ fn rewrite_pure_impl(val: Value) -> Value {
                 }
                 // Algebraic: x / 1 = x
                 (_, ValueData::I64Const { val }) if val.value() == 1 => lhs_simplified,
-                _ => idivu64(lhs_simplified, rhs_simplified),
+                // Narrowing: a zero-extended dividend and a constant divisor
+                // below 2^32 (isle/rules/narrow_div.isle).
+                _ => match narrow_div_operands(&lhs_simplified, &rhs_simplified) {
+                    Some((a, b)) => i64_extend_i32_u(rewrite_pure(idivu32(a, b))),
+                    None => idivu64(lhs_simplified, rhs_simplified),
+                },
             }
         }
 
@@ -4090,7 +4131,12 @@ fn rewrite_pure_impl(val: Value) -> Value {
                     let mask = imm64_sub_1(*rhs_val);
                     iand64(lhs_simplified, iconst64(mask))
                 }
-                _ => iremu64(lhs_simplified, rhs_simplified),
+                // Narrowing: a zero-extended dividend and a constant divisor
+                // below 2^32 (isle/rules/narrow_div.isle).
+                _ => match narrow_div_operands(&lhs_simplified, &rhs_simplified) {
+                    Some((a, b)) => i64_extend_i32_u(rewrite_pure(iremu32(a, b))),
+                    None => iremu64(lhs_simplified, rhs_simplified),
+                },
             }
         }
 

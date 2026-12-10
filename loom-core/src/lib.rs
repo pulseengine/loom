@@ -7408,6 +7408,10 @@ pub mod optimize {
         // SROA rules can collapse the pack/unpack round-trip.
         forward_carrier_locals(module)?;
 
+        // Phase 1c: narrow unsigned 64-bit division of zero-extended 32-bit
+        // values to 32 bits.
+        narrow_division(module)?;
+
         // Phase 2: Constant folding (ISLE pattern rewrites)
         constant_folding(module)?;
 
@@ -10266,6 +10270,223 @@ pub mod optimize {
                     crate::stats::record_revert("forward_carrier_locals");
                 }
                 func.instructions = original_instructions;
+            }
+        }
+        Ok(())
+    }
+
+    /// The i64 locals of `func` whose upper 32 bits are zero in every state the
+    /// function can reach: not a parameter, and every `local.set`/`local.tee`
+    /// of it directly follows an `i64.extend_i32_u` or an `i64.const` below
+    /// 2^32 in the same instruction sequence. Such a local starts at zero and
+    /// every write stores a value below 2^32.
+    ///
+    /// The translation validator derives the same set for itself
+    /// (`verify::zero_extended_locals`) and does not take this one on trust.
+    fn zero_extended_i64_locals(func: &Function) -> std::collections::BTreeSet<u32> {
+        fn scan(body: &[Instruction], other: &mut std::collections::BTreeSet<u32>) {
+            for (i, instr) in body.iter().enumerate() {
+                match instr {
+                    Instruction::LocalSet(n) | Instruction::LocalTee(n) => {
+                        let narrow = i > 0
+                            && match &body[i - 1] {
+                                Instruction::I64ExtendI32U => true,
+                                Instruction::I64Const(c) => (*c as u64) >> 32 == 0,
+                                _ => false,
+                            };
+                        if !narrow {
+                            other.insert(*n);
+                        }
+                    }
+                    Instruction::Block { body, .. } | Instruction::Loop { body, .. } => {
+                        scan(body, other)
+                    }
+                    Instruction::If {
+                        then_body,
+                        else_body,
+                        ..
+                    } => {
+                        scan(then_body, other);
+                        scan(else_body, other);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut other = std::collections::BTreeSet::new();
+        scan(&func.instructions, &mut other);
+        let mut found = std::collections::BTreeSet::new();
+        let mut idx = func.signature.params.len() as u32;
+        for (count, ty) in &func.locals {
+            for _ in 0..*count {
+                if *ty == super::ValueType::I64 && !other.contains(&idx) {
+                    found.insert(idx);
+                }
+                idx += 1;
+            }
+        }
+        found
+    }
+
+    /// Rewrite every `i64.div_u`/`i64.rem_u` in `body` of a value visibly
+    /// below 2^32 by a constant below 2^32 into the 32-bit operation,
+    /// zero-extended. Returns whether anything changed.
+    ///
+    /// The divisor must be the instruction in front of the division: an
+    /// `i64.const` in 1 ..= 2^32 - 1. The dividend must end directly in front
+    /// of that: an `i64.extend_i32_u` (dropped, leaving its i32 operand), a
+    /// `local.get` of a local in `zext`, or an `i64.const` below 2^32. Each
+    /// of these pushes one value and pops none, so the dividend is what sits
+    /// beneath.
+    ///
+    /// An `i64.extend_i32_u` directly followed by `i32.wrap_i64` is removed
+    /// afterwards: the pair is the identity on i32, and narrowing a division
+    /// whose result was wrapped leaves exactly that pair behind.
+    fn narrow_division_in_body(
+        body: &mut Vec<Instruction>,
+        zext: &std::collections::BTreeSet<u32>,
+    ) -> bool {
+        let mut changed = false;
+        for instr in body.iter_mut() {
+            match instr {
+                Instruction::Block { body, .. } | Instruction::Loop { body, .. } => {
+                    changed |= narrow_division_in_body(body, zext);
+                }
+                Instruction::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    changed |= narrow_division_in_body(then_body, zext);
+                    changed |= narrow_division_in_body(else_body, zext);
+                }
+                _ => {}
+            }
+        }
+
+        let fits = |c: i64| (c as u64) >> 32 == 0;
+        let low = |c: i64| Instruction::I32Const(c as u32 as i32);
+        let mut out: Vec<Instruction> = Vec::with_capacity(body.len());
+        let mut narrowed = false;
+        for instr in body.iter() {
+            let narrow_op = match instr {
+                Instruction::I64DivU => Some(Instruction::I32DivU),
+                Instruction::I64RemU => Some(Instruction::I32RemU),
+                _ => None,
+            };
+            let rewritten = narrow_op.and_then(|op| {
+                let n = out.len();
+                if n < 2 {
+                    return None;
+                }
+                let divisor = match &out[n - 1] {
+                    Instruction::I64Const(c) if fits(*c) && *c != 0 => low(*c),
+                    _ => return None,
+                };
+                let dividend = match &out[n - 2] {
+                    Instruction::I64ExtendI32U => vec![],
+                    Instruction::LocalGet(l) if zext.contains(l) => {
+                        vec![Instruction::LocalGet(*l), Instruction::I32WrapI64]
+                    }
+                    Instruction::I64Const(c) if fits(*c) => vec![low(*c)],
+                    _ => return None,
+                };
+                Some((dividend, divisor, op))
+            });
+            match rewritten {
+                Some((dividend, divisor, op)) => {
+                    out.truncate(out.len() - 2);
+                    out.extend(dividend);
+                    out.push(divisor);
+                    out.push(op);
+                    out.push(Instruction::I64ExtendI32U);
+                    narrowed = true;
+                }
+                None => out.push(instr.clone()),
+            }
+        }
+        if narrowed {
+            // wrap_i64(extend_i32_u(x)) = x (isle/rules/seam_sroa.isle).
+            let mut cleaned: Vec<Instruction> = Vec::with_capacity(out.len());
+            for instr in out {
+                if matches!(instr, Instruction::I32WrapI64)
+                    && matches!(cleaned.last(), Some(Instruction::I64ExtendI32U))
+                {
+                    cleaned.pop();
+                } else {
+                    cleaned.push(instr);
+                }
+            }
+            *body = cleaned;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Narrow unsigned 64-bit division and remainder by a constant to 32 bits
+    /// where the dividend is a zero-extended 32-bit value.
+    ///
+    /// `i64.div_u(extend_i32_u a, c)` is `extend_i32_u(i32.div_u a c)` for a
+    /// constant `c` in 1 ..= 2^32 - 1, and likewise for `rem_u`: the quotient
+    /// and the remainder of two numbers below 2^32 are below 2^32, and with a
+    /// non-zero constant divisor neither form traps. A 64-bit division costs
+    /// a 32-bit target a library call or a bit-serial loop; the 32-bit one is
+    /// one instruction where the target has a divider.
+    ///
+    /// A dividend counts as zero-extended when it is an `i64.extend_i32_u`, a
+    /// constant below 2^32, or a local that only ever holds such a value
+    /// (`zero_extended_i64_locals`). Works at instruction level, so it also
+    /// runs on functions with `br_if`/`br_table`, which the term rewriter
+    /// skips.
+    ///
+    /// A variable divisor is left alone, zero-extended or not: the rewrite
+    /// would be correct, but the solver does not relate a 64-bit divider to a
+    /// 32-bit one for all divisors, so the validator could not prove it.
+    ///
+    /// Runs in rounds: narrowing `x / 60` makes a local that stores the
+    /// quotient zero-extended in turn, which the next round can use. Every
+    /// round is translation-validated on its own against the round before, so
+    /// a round only relies on locals the previous, proven body keeps
+    /// zero-extended. A round that is not proven is reverted and ends the
+    /// function's rounds.
+    pub fn narrow_division(module: &mut Module) -> Result<()> {
+        use crate::stack::validation::{ValidationContext, ValidationGuard};
+        use crate::verify::{TranslationValidator, VerificationSignatureContext};
+
+        const MAX_ROUNDS: usize = 8;
+
+        let ctx = ValidationContext::from_module(module);
+        let verify_sig_ctx = VerificationSignatureContext::from_module(module);
+
+        for func in &mut module.functions {
+            if has_unknown_instructions(func) || has_unsupported_isle_instructions(func) {
+                continue;
+            }
+            for _ in 0..MAX_ROUNDS {
+                let zext = zero_extended_i64_locals(func);
+                let mut body = func.instructions.clone();
+                if !narrow_division_in_body(&mut body, &zext) {
+                    break;
+                }
+                let original = func.instructions.clone();
+                let guard = ValidationGuard::with_context(func, "narrow_division", ctx.clone());
+                let translator = TranslationValidator::new_with_context(
+                    func,
+                    "narrow_division",
+                    verify_sig_ctx.clone(),
+                );
+                func.instructions = body;
+                if guard.validate(func).is_err() {
+                    crate::stats::record_revert("narrow_division:stack-invalid");
+                    func.instructions = original;
+                    break;
+                }
+                if !translator.verify_or_revert_strict(func) {
+                    // Without the verification feature nothing is proven and
+                    // nothing was restored: keep the original.
+                    func.instructions = original;
+                    break;
+                }
             }
         }
         Ok(())
