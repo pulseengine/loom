@@ -52,7 +52,8 @@ linear memory and its size, and traps with the state they leave. Loops are
 paired with their counterparts and proven one iteration at a time; a change
 to a loop's structure (such as a hoist) is not provable that way and is
 reverted. A function with an instruction outside the model is not changed.
-Functions over the solver size threshold are kept without a check.
+A change to a function over the solver size threshold (LOOM_Z3_MAX_INSTRUCTIONS,
+default 2000 instructions) is reverted without a proof attempt.
 
 ### Stack Analysis
 LOOM now has comprehensive stack validation:

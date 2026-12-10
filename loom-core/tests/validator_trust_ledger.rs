@@ -319,8 +319,7 @@ fn every_kept_reason_has_a_distinct_label() {
     // A variant missing from ALL would compile; this match would not.
     for r in KeptReason::ALL {
         match r {
-            KeptReason::OverSizeThreshold
-            | KeptReason::FloatLoadStore
+            KeptReason::FloatLoadStore
             | KeptReason::UnknownOpcode
             | KeptReason::BranchesApproximated
             | KeptReason::UnknownInstruction
@@ -331,7 +330,7 @@ fn every_kept_reason_has_a_distinct_label() {
         }
     }
     let distinct: BTreeSet<KeptReason> = KeptReason::ALL.into_iter().collect();
-    assert_eq!(distinct.len(), 9, "ALL lists a variant twice or misses one");
+    assert_eq!(distinct.len(), 8, "ALL lists a variant twice or misses one");
 }
 
 // ---- controls: each planted violation must fail with a named message ----

@@ -19,7 +19,6 @@
 #
 # Format: `kind: name | text`.
 
-kept-unproven: body over the solver size threshold | The body has more than LOOM_Z3_MAX_INSTRUCTIONS instructions (default 2000); the transform is kept and nothing is checked (verify.rs, TranslationValidator::verify).
 kept-unproven: float load/store | A float load or store in either body; the encoder models it imprecisely, so the attempt is not encoded (verify.rs, unverifiable_reason).
 kept-unproven: unknown opcode | An opcode the encoder does not model in either body; the attempt is not encoded (verify.rs, unverifiable_reason).
 kept-unproven: branches approximated | Accepted by the main encoder, which approximates br, br_if, br_table and an early return; the acyclic executor models them exactly and is not affected (verify.rs, unmodelled_observable).
@@ -29,7 +28,7 @@ kept-unproven: traps not compared | An accepted attempt whose body loads, divide
 kept-unproven: void function — side effects not modelled | A function with no results; the obligation is return-value equality, so a void function's effects are not compared (verify.rs).
 kept-unproven: k-induction disabled — loops assumed equivalent | Loops accepted without k-induction; unreachable while ENABLE_K_INDUCTION is true, as it is (verify.rs).
 
-env: LOOM_Z3_MAX_INSTRUCTIONS | Instruction bound, default 2000. Above it the transform is kept without proof (see kept-unproven: body over the solver size threshold).
+env: LOOM_Z3_MAX_INSTRUCTIONS | Instruction bound, default 2000. Above it a changed body is reverted without a proof attempt; an unchanged body is accepted as the identity.
 env: LOOM_Z3_MAX_MEMORY_OPS | Memory-operation bound for the incumbent solver, default 2. Above it (and above LOOM_Z3_MEMORY_BOUND_FLOOR instructions) ordeal is tried and, unless it proves the transform, the transform is reverted.
 env: LOOM_Z3_MEMORY_BOUND_FLOOR | Bodies with at most this many instructions (default 16) are exempt from LOOM_Z3_MAX_MEMORY_OPS.
 env: LOOM_Z3_TIMEOUT_MS | Z3 per-check timeout, default 5000 ms, 0 disables it. A timeout is Unknown, which every call site treats as not proven and reverts. Wall-clock: which attempts are decided can depend on the machine.
@@ -44,3 +43,4 @@ structural: floats | Float arithmetic on non-constant operands is compared as un
 structural: nan-payload | When a float operation on constant operands produces a NaN, the evaluator uses the canonical NaN of its width (verify.rs, f32_bits and f64_bits). Wasm allows other NaN payloads, which are not modelled.
 structural: funcref-element-modules | optimize_module, the CLI core-module path and the component optimizer optimize a module whose element segments reference functions only when every type is a final function type in its own rec group (#196); otherwise the module is left unchanged, the component optimizer reports it as skipped, and the CLI prints the reason and records it as module_skipped in --stats-json. In an optimized table module, two things are trusted rather than validated per function: dead-function elimination rewrites the element section through the same index map as the code (or removes nothing), and directize and its Z3 check share one table model (build_table_resolver), so a wrong model would be proved; the CI differential job and the self-optimization run of the optimized loom.wasm against the unoptimized loom.wasm are the behavioral checks for both.
 removed: structural: library-cli-difference | #345
+removed: kept-unproven: body over the solver size threshold | #577
