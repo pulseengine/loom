@@ -204,7 +204,7 @@ jobs:
     name: Test
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    # Stays on ubuntu-24.04: matrix spans macOS + Windows; smithy is Linux-only.
+    # The matrix spans Linux and Windows; smithy is Linux-only.
     runs-on: ${{ matrix.os }}
     strategy:
       # #421: the default (true) made one transient flake look like three
@@ -221,7 +221,8 @@ jobs:
       # which OS actually broke.
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        # Hosted macOS runs in macos.yml, off the PR path.
+        os: [ubuntu-24.04, windows-latest]
         rust: [stable]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -253,7 +254,7 @@ jobs:
     name: Build
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    # Stays on ubuntu-24.04: matrix spans macOS + Windows; smithy is Linux-only.
+    # The matrix spans Linux and Windows; smithy is Linux-only.
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -264,7 +265,8 @@ jobs:
         # unexercised-gate shape this repository keeps finding. Building it
         # on every PR means a toolchain or z3-sys regression on ARM fails a
         # check now, not during a release.
-        os: [ubuntu-24.04, ubuntu-22.04-arm, macos-latest, windows-latest]
+        # Hosted macOS runs in macos.yml, off the PR path.
+        os: [ubuntu-24.04, ubuntu-22.04-arm, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master

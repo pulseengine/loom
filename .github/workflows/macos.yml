@@ -1,0 +1,87 @@
+name: macOS
+
+# Hosted macOS is required nowhere and gates no pull request (owner
+# decision macos-off-gate, 2026-12-10): hosted macOS runners are often not
+# assigned at all, which kept PRs and main red with no step run. This
+# workflow builds and tests on macos-latest after every push to main,
+# nightly and on demand. When the job fails, or is cancelled because no
+# runner picked it up, the report job opens an issue labelled
+# `macos-ci`, or comments on the open one. Linux is the merge gate.
+
+on:
+  push:
+    branches: [ main ]
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Build and test (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build release
+        run: cargo build --locked --release --verbose
+      - name: Run tests
+        run: cargo test --locked --all --release --verbose
+
+  report:
+    name: Report a macOS failure as an issue
+    needs: macos
+    if: ${{ always() && needs.macos.result != 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - name: Open or update the macos-ci issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RESULT: ${{ needs.macos.result }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          run_url="https://github.com/$REPO/actions/runs/$RUN_ID"
+          # A job no runner picked up is cancelled with no steps; say which.
+          steps=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+            --jq '[.jobs[] | select(.name == "Build and test (macos-latest)") | .steps | length] | first // 0')
+          if [ "$RESULT" = "cancelled" ] && [ "$steps" = "0" ]; then
+            kind="runner no-show (cancelled, 0 steps run)"
+          else
+            kind="$RESULT ($steps steps)"
+          fi
+          body="macOS $kind on $EVENT at $SHA: $run_url"
+          gh label create macos-ci --repo "$REPO" --color BFD4F2 \
+            --description "Hosted macOS build/test failures (off the merge gate)" 2>/dev/null || true
+          issue=$(gh issue list --repo "$REPO" --label macos-ci --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --repo "$REPO" --body "$body"
+            echo "commented on #$issue"
+          else
+            gh issue create --repo "$REPO" --label macos-ci \
+              --title "Hosted macOS build/test failing" \
+              --body "$body
+
+          Hosted macOS is off the merge gate; this issue collects its failures. If macOS-only regressions show up here often, the gate decision goes back to the owner."
+          fi
