@@ -320,6 +320,30 @@ jobs:
             target/release/loom
             target/release/loom.exe
 
+  # DD-18: the static musl release targets, built on every PR by the same
+  # script release.yml runs, so they have evidence before a tag. The script
+  # prints the build time and binary size DD-18 asks to compare against gnu.
+  build-musl:
+    name: Build ${{ matrix.target }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+    env:
+      ALPINE: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build, check and smoke-run in Alpine
+        run: scripts/build-musl.sh
+
   validate:
     name: Validate WebAssembly Output
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}

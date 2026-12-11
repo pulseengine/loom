@@ -236,6 +236,62 @@ jobs:
           path: ${{ env.ARCHIVE }}
           retention-days: 7
 
+  # ── Static musl Linux binaries (DD-18) ─────────────────────────────────
+  # Statically linked, so they need no glibc and no dynamic loader: they
+  # run on Alpine and on glibc distributions of any age. Published beside the
+  # gnu archives until DD-18's step 3 removes those.
+  #
+  # scripts/build-musl.sh builds in an Alpine container (the vendored Z3 is
+  # C++, and Ubuntu's musl-tools ships only a C compiler), started with
+  # `docker run` because JavaScript actions do not run inside Alpine on arm64
+  # runners. ci.yml runs the same script on every PR. The image is pinned by
+  # index digest (alpine:3.22).
+  build-musl:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+    env:
+      ALPINE: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      # Builds, asserts the binary is static (with a negative control), and
+      # runs it on the runner and in a bare Alpine container.
+      - name: Build, check and smoke-run in Alpine
+        run: scripts/build-musl.sh
+
+      - name: Strip binary
+        run: strip "target/${{ matrix.target }}/release/loom"
+
+      - name: Package archive
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_TAG:-${GITHUB_REF#refs/tags/}}"
+          ARCHIVE="loom-${VERSION}-${TARGET}.tar.gz"
+          mkdir -p staging
+          cp "target/${TARGET}/release/loom" README.md LICENSE staging/
+          tar -czf "$ARCHIVE" -C staging .
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binary-${{ matrix.target }}
+          path: ${{ env.ARCHIVE }}
+          retention-days: 7
+
   # ── loom.wasm: the wasm32-wasip2 component, without Z3 ────────────────
   # The same build as CI's "WASM Build (wasm32-wasip2, no Z3)" job. Upstream
   # z3 does not build for wasm32-wasip2, so the component has no
@@ -329,7 +385,7 @@ jobs:
   # crates/synth-cli/Cargo.toml).
   create-release:
     name: Create GitHub Release
-    needs: [build-binaries, build-wasm]
+    needs: [build-binaries, build-musl, build-wasm]
     runs-on: ubuntu-24.04
     permissions:
       # Keyless signing + provenance need an OIDC token; release-asset
