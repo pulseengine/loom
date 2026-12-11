@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-11
+
+loom v1.0.0 through v1.6.0 keep a changed function body over 2000
+instructions (`LOOM_Z3_MAX_INSTRUCTIONS`) without a proof, and such a change
+can alter what the function computes: #588, #589, #591 and #593 each show a
+function whose results differ after optimization, confirmed under wasmtime on
+main before #586. 1.7.0 reverts every such change instead (#577, #586), and
+every example in #588 to #596 computes the same results after optimization.
+Also new: static musl Linux binaries (#597), `narrow-div` (#585) and memories
+with one-byte pages (#584).
+
 ### Fixed
 
 - A change to a function body over `LOOM_Z3_MAX_INSTRUCTIONS` (default 2000) instructions is reverted instead of kept without a proof (#577). `--stats` reports it as a revert tagged `instructions-over-threshold`; the kept-without-proof reason "body over the solver size threshold" is removed from the validator and its trust ledger. On the 724-function records fixture this reverts 2 precompute attempts that were previously kept.
