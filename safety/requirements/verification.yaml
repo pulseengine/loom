@@ -2409,3 +2409,36 @@ artifacts:
     links:
       - type: verifies
         target: REQ-1
+
+  - id: TEST-PROVEN-SAFE
+    type: feature
+    title: loom optimize --proven-safe lists literal-address accesses inside the declared minimum memory
+    description: >
+      `loom optimize --proven-safe FILE` writes the scry/safe-accesses/v1
+      document synth reads with --proven-safe. It parses the written output
+      bytes again, hashes them, and lists each plain load or store of memory 0
+      whose address is the i32.const directly before it (for a store, before a
+      single constant, local.get or global.get) and whose unsigned address plus
+      offset plus width is at most the declared minimum in bytes (initial pages
+      times page size). It refuses imported, missing and 64-bit memories,
+      components and text output, and leaves out functions containing nop,
+      because synth numbers operators without nop.
+    fields:
+      method: automated-test
+      acceptance-criteria:
+        - "Given an access whose last byte is the last byte of the minimum memory, it is listed; one byte further, or a negative literal, it is not"
+        - "Given a function containing nop, none of its accesses are listed"
+        - "Given loom's output, the listed hash is the sha256 of the written file and every entry names a load or store of the stated width"
+      steps:
+        - run: |
+            cargo test --release -p loom-cli --bin loom -- proven_safe
+        - run: |
+            cargo test --release -p loom-cli --test proven_safe
+    status: implemented
+    release: v1.7.0
+    tags: [synth, cli]
+    links:
+      - type: verifies
+        target: REQ-10
+      - type: verifies
+        target: REQ-5

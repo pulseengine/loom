@@ -8,6 +8,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+mod proven_safe;
+
 #[derive(Parser)]
 #[command(name = "loom")]
 #[command(author = "PulseEngine")]
@@ -110,6 +112,13 @@ enum Commands {
         /// stdout and --stats-json say so.
         #[arg(long)]
         allow_growth: bool,
+
+        /// (#581) Write the memory accesses of the output module that use a
+        /// literal address and lie within the declared minimum memory, as
+        /// JSON in the `scry/safe-accesses/v1` schema synth reads with
+        /// `--proven-safe`. Core modules with binary output only.
+        #[arg(long, value_name = "FILE")]
+        proven_safe: Option<String>,
     },
 
     /// Verify ISLE optimization rules (NOT YET IMPLEMENTED — always exits 2)
@@ -468,6 +477,28 @@ fn stats_json_document() -> serde_json::Value {
         },
         "records": records,
     })
+}
+
+/// Write the `--proven-safe` access list (#581) for the module at `output`,
+/// read back from disk so the hash covers the bytes that were written.
+fn write_proven_safe(output: &str, path: &str) -> Result<()> {
+    let wasm = fs::read(output).with_context(|| format!("Failed to read {output} back"))?;
+    let list = proven_safe::analyze(&wasm)?;
+    let text = serde_json::to_string_pretty(&list.to_json())
+        .context("Failed to serialize --proven-safe")?;
+    fs::write(path, text).with_context(|| format!("Failed to write --proven-safe to {path}"))?;
+    println!(
+        "✓ {} literal-address access(es) within {} bytes written to: {path}",
+        list.accesses.len(),
+        list.memory_min_bytes
+    );
+    if list.functions_with_nop > 0 {
+        println!(
+            "  {} function(s) containing nop were left out (synth numbers operators without nop)",
+            list.functions_with_nop
+        );
+    }
+    Ok(())
 }
 
 /// Write the `--stats-json` document to `path`.
@@ -1475,7 +1506,15 @@ fn main() -> Result<()> {
             no_reachability_gc,
             facts,
             allow_growth,
+            proven_safe,
         }) => {
+            if proven_safe.is_some() && wat {
+                return Err(anyhow!(
+                    "--proven-safe describes binary output; it cannot be combined with --wat"
+                ));
+            }
+            // The same default optimize_command writes to.
+            let output_path_for_list = output.clone().unwrap_or_else(|| "output.wasm".to_string());
             #[cfg(feature = "attestation")]
             let add_attestation = attestation;
             #[cfg(not(feature = "attestation"))]
@@ -1501,6 +1540,9 @@ fn main() -> Result<()> {
             )?;
             if let Some(path) = stats_json {
                 write_stats_json(&path)?;
+            }
+            if let Some(path) = proven_safe {
+                write_proven_safe(output_path_for_list.as_str(), &path)?;
             }
         }
 
