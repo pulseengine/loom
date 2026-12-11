@@ -5272,6 +5272,11 @@ fn rewrite_pure_impl(val: Value) -> Value {
         // - Division by zero produces infinity (not a trap in WebAssembly)
 
         // f32.add optimizations
+        // No float identities (x + 0.0, x - 0.0, x * 1.0, x / 1.0 -> x) for
+        // f32 or f64: each returns a signaling-NaN x unchanged where the
+        // instruction returns it quieted, and x + (+0.0) also turns -0.0 into
+        // +0.0 (#593). The validator models float arithmetic as uninterpreted
+        // and cannot prove any of them either.
         ValueData::F32Add { lhs, rhs } => {
             let lhs_simplified = rewrite_pure(lhs.clone());
             let rhs_simplified = rewrite_pure(rhs.clone());
@@ -5293,17 +5298,6 @@ fn rewrite_pure_impl(val: Value) -> Value {
                     } else {
                         fadd32(lhs_simplified, rhs_simplified)
                     }
-                }
-                // Algebraic: x + 0.0 = x (holds for all x including NaN)
-                (_, ValueData::F32Const { val })
-                    if val.value() == 0.0 && !val.value().is_sign_negative() =>
-                {
-                    lhs_simplified
-                }
-                (ValueData::F32Const { val }, _)
-                    if val.value() == 0.0 && !val.value().is_sign_negative() =>
-                {
-                    rhs_simplified
                 }
                 _ => fadd32(lhs_simplified, rhs_simplified),
             }
@@ -5331,12 +5325,6 @@ fn rewrite_pure_impl(val: Value) -> Value {
                         fsub32(lhs_simplified, rhs_simplified)
                     }
                 }
-                // Algebraic: x - 0.0 = x
-                (_, ValueData::F32Const { val })
-                    if val.value() == 0.0 && !val.value().is_sign_negative() =>
-                {
-                    lhs_simplified
-                }
                 _ => fsub32(lhs_simplified, rhs_simplified),
             }
         }
@@ -5363,9 +5351,6 @@ fn rewrite_pure_impl(val: Value) -> Value {
                         fmul32(lhs_simplified, rhs_simplified)
                     }
                 }
-                // Algebraic: x * 1.0 = x (holds for all x including NaN)
-                (_, ValueData::F32Const { val }) if val.value() == 1.0 => lhs_simplified,
-                (ValueData::F32Const { val }, _) if val.value() == 1.0 => rhs_simplified,
                 _ => fmul32(lhs_simplified, rhs_simplified),
             }
         }
@@ -5392,8 +5377,6 @@ fn rewrite_pure_impl(val: Value) -> Value {
                         fdiv32(lhs_simplified, rhs_simplified)
                     }
                 }
-                // Algebraic: x / 1.0 = x
-                (_, ValueData::F32Const { val }) if val.value() == 1.0 => lhs_simplified,
                 _ => fdiv32(lhs_simplified, rhs_simplified),
             }
         }
@@ -5419,16 +5402,6 @@ fn rewrite_pure_impl(val: Value) -> Value {
                     } else {
                         fadd64(lhs_simplified, rhs_simplified)
                     }
-                }
-                (_, ValueData::F64Const { val })
-                    if val.value() == 0.0 && !val.value().is_sign_negative() =>
-                {
-                    lhs_simplified
-                }
-                (ValueData::F64Const { val }, _)
-                    if val.value() == 0.0 && !val.value().is_sign_negative() =>
-                {
-                    rhs_simplified
                 }
                 _ => fadd64(lhs_simplified, rhs_simplified),
             }
@@ -5456,11 +5429,6 @@ fn rewrite_pure_impl(val: Value) -> Value {
                         fsub64(lhs_simplified, rhs_simplified)
                     }
                 }
-                (_, ValueData::F64Const { val })
-                    if val.value() == 0.0 && !val.value().is_sign_negative() =>
-                {
-                    lhs_simplified
-                }
                 _ => fsub64(lhs_simplified, rhs_simplified),
             }
         }
@@ -5487,8 +5455,6 @@ fn rewrite_pure_impl(val: Value) -> Value {
                         fmul64(lhs_simplified, rhs_simplified)
                     }
                 }
-                (_, ValueData::F64Const { val }) if val.value() == 1.0 => lhs_simplified,
-                (ValueData::F64Const { val }, _) if val.value() == 1.0 => rhs_simplified,
                 _ => fmul64(lhs_simplified, rhs_simplified),
             }
         }
@@ -5515,7 +5481,6 @@ fn rewrite_pure_impl(val: Value) -> Value {
                         fdiv64(lhs_simplified, rhs_simplified)
                     }
                 }
-                (_, ValueData::F64Const { val }) if val.value() == 1.0 => lhs_simplified,
                 _ => fdiv64(lhs_simplified, rhs_simplified),
             }
         }
@@ -6504,6 +6469,37 @@ mod tests {
                 assert_eq!(val.value(), 99);
             }
             _ => panic!("Expected algebraic simplification: x - 0 = x"),
+        }
+    }
+
+    /// #593: float add, sub, mul and div with an identity constant keep the
+    /// operation. x + (+0.0) differs from x at x = -0.0, and every one of them
+    /// differs from x when x is a signaling NaN, which the instruction quiets.
+    #[test]
+    fn float_identity_constants_are_not_rewritten() {
+        let x = || local_get(0);
+        let is_x = |v: &Value| matches!(v.data(), ValueData::LocalGet { idx } if *idx == 0);
+        let f32c = |v: f32| fconst32(ImmF32::new(v));
+        let f64c = |v: f64| fconst64(ImmF64::new(v));
+        let mut terms = Vec::new();
+        for z in [0.0f32, -0.0] {
+            terms.push(fadd32(x(), f32c(z)));
+            terms.push(fadd32(f32c(z), x()));
+            terms.push(fsub32(x(), f32c(z)));
+        }
+        for z in [0.0f64, -0.0] {
+            terms.push(fadd64(x(), f64c(z)));
+            terms.push(fadd64(f64c(z), x()));
+            terms.push(fsub64(x(), f64c(z)));
+        }
+        terms.push(fmul32(x(), f32c(1.0)));
+        terms.push(fmul32(f32c(1.0), x()));
+        terms.push(fdiv32(x(), f32c(1.0)));
+        terms.push(fmul64(x(), f64c(1.0)));
+        terms.push(fmul64(f64c(1.0), x()));
+        terms.push(fdiv64(x(), f64c(1.0)));
+        for t in terms {
+            assert!(!is_x(&rewrite_pure(t.clone())), "rewritten to x: {t:?}");
         }
     }
 
