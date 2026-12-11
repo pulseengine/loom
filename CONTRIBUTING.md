@@ -125,7 +125,7 @@ All pull requests must pass CI checks:
 
 - ✅ Format check (`cargo fmt --check`)
 - ✅ Clippy lints (`cargo clippy -D warnings`)
-- ✅ Tests on Ubuntu, macOS, Windows
+- ✅ Tests on Ubuntu and Windows (macOS builds and tests run after merge to main and nightly; failures open a `macos-ci` issue)
 - ✅ Release build
 - ✅ WebAssembly validation
 
