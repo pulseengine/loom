@@ -187,8 +187,6 @@ pub fn record_proven() {
 /// without a ledger entry or an entry outlives its variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeptReason {
-    /// The body is larger than `LOOM_Z3_MAX_INSTRUCTIONS`.
-    OverSizeThreshold,
     /// A float load or store, which the encoder models imprecisely.
     FloatLoadStore,
     /// An opcode the encoder does not model.
@@ -213,8 +211,7 @@ pub enum KeptReason {
 
 impl KeptReason {
     /// Every variant, in declaration order.
-    pub const ALL: [KeptReason; 9] = [
-        KeptReason::OverSizeThreshold,
+    pub const ALL: [KeptReason; 8] = [
         KeptReason::FloatLoadStore,
         KeptReason::UnknownOpcode,
         KeptReason::BranchesApproximated,
@@ -230,7 +227,6 @@ impl KeptReason {
         // A match without a wildcard: a new variant does not compile until
         // it has a label, and `ALL` is checked against this in the tests.
         match self {
-            KeptReason::OverSizeThreshold => "body over the solver size threshold",
             KeptReason::FloatLoadStore => "float load/store",
             KeptReason::UnknownOpcode => "unknown opcode",
             KeptReason::BranchesApproximated => "branches approximated",
@@ -576,13 +572,13 @@ mod tests {
     /// The three buckets must stay distinct, and the denominator must be
     /// their sum. Before #331 there were only revert counters, so a transform
     /// kept without a proof landed in no bucket at all — or, for the solver
-    /// size threshold, in the WRONG one, printing "reverted" for code that
+    /// size threshold before #577, in the WRONG one, printing "reverted" for code that
     /// shipped.
     #[test]
     fn the_three_outcomes_are_accounted_separately() {
         let mut kept = BTreeMap::new();
         kept.insert("float load/store".to_string(), 2);
-        kept.insert("body over the solver size threshold".to_string(), 1);
+        kept.insert("traps not compared".to_string(), 1);
         let c = CoverageSummary {
             proven: 7,
             kept_unproven: kept,

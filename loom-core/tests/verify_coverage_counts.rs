@@ -3,8 +3,8 @@
 //!
 //! Functions are decided by the exact executor, which compares results,
 //! globals, memory and traps (loops one iteration at a time), so their
-//! acceptances are proven. A body over the solver size threshold is kept
-//! without a check, and the counts say so with the reason. One test per binary: the counters are
+//! acceptances are proven. A changed body over the solver size threshold is
+//! rejected (#577). One test per binary: the counters are
 //! process-global.
 #![cfg(feature = "verification")]
 
@@ -54,16 +54,31 @@ fn only_fully_compared_acceptances_count_as_proven() {
     );
     assert_eq!((proven, kept.len()), (1, 0), "loop: kept {kept:?}");
 
-    // A body over the solver size threshold is kept without a check, and
-    // the counts say so.
-    let big = format!(
-        "(module (func (param i32) (result i32) local.get 0 {}))",
-        "i32.const 1 i32.add ".repeat(1100)
-    );
-    let (proven, kept) = accepted_counts(&big);
-    assert_eq!(proven, 0);
+    // A body over the solver size threshold (#577): unchanged, it is the
+    // identity and counts as proven; changed, it is rejected, not kept.
+    let big = |extra: &str| {
+        format!(
+            "(module (func (param i32) (result i32) local.get 0 {}{extra}))",
+            "i32.const 1 i32.add ".repeat(1100)
+        )
+    };
+    let (proven, kept) = accepted_counts(&big(""));
     assert_eq!(
-        kept,
-        vec!["body over the solver size threshold".to_string()]
+        (proven, kept.len()),
+        (1, 0),
+        "unchanged big body: kept {kept:?}"
     );
+
+    let original = parse::parse_wat(&big("")).expect("parse");
+    let changed = parse::parse_wat(&big("i32.const 0 i32.add ")).expect("parse");
+    let ctx = VerificationSignatureContext::from_module(&original);
+    let _ = stats::take_coverage_summary();
+    let verdict = TranslationValidator::new_with_context(&original.functions[0], "test", ctx)
+        .verify(&changed.functions[0]);
+    let s = stats::take_coverage_summary();
+    assert!(
+        verdict.is_err(),
+        "a changed body over the size threshold must be rejected, not kept"
+    );
+    assert_eq!((s.proven, s.kept_unproven.len()), (0, 0));
 }

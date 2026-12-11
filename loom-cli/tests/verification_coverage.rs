@@ -92,23 +92,20 @@ fn coverage_is_reported_with_a_denominator_and_size_skips_are_not_reverts() {
          unverified. Output:\n{stdout}"
     );
 
-    // Reachability (#289). This fixture is large enough to cross the solver
-    // size threshold, so the kept-without-proof bucket must actually be
-    // exercised — otherwise every assertion above would still pass for an
-    // implementation that never records the bucket, which is exactly the
-    // failure mode that left the original tracker unread for so long.
+    // Reachability (#289, #577). This fixture crosses the solver size
+    // threshold, so the outcome for those functions must be visible: since
+    // #577 a changed body over the threshold is REJECTED and reported among
+    // the reverts with its reason, and nothing is kept for that reason.
     assert!(
-        stdout.contains("Kept WITHOUT proof"),
-        "no kept-without-proof attempts were reported. This module crosses \
-         the solver size threshold, so that bucket must be reachable; its \
-         absence means the reason is being dropped rather than surfaced. \
-         Output:\n{stdout}"
+        stdout.contains("/instructions-over-threshold"),
+        "no revert tagged instructions-over-threshold. This module crosses \
+         the solver size threshold, so the rejection must be reported with its \
+         reason. Output:\n{stdout}"
     );
     assert!(
-        stdout.contains("body over the solver size threshold"),
-        "the kept-without-proof attempts must be attributed BY REASON — an \
-         unattributed count cannot be acted on, because the operator cannot \
-         tell whether to widen the encoder or raise a threshold. Output:\n{stdout}"
+        !stdout.contains("body over the solver size threshold"),
+        "a body over the size threshold is still kept without a proof (#577). \
+         Output:\n{stdout}"
     );
 
     // And an incomplete run has to say so in words, not only in numbers a

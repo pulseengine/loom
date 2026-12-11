@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A change to a function body over `LOOM_Z3_MAX_INSTRUCTIONS` (default 2000) instructions is reverted instead of kept without a proof (#577). `--stats` reports it as a revert tagged `instructions-over-threshold`; the kept-without-proof reason "body over the solver size threshold" is removed from the validator and its trust ledger. On the 724-function records fixture this reverts 2 precompute attempts that were previously kept.
+
 ### Added
 
 - `narrow-div`: `i64.div_u` and `i64.rem_u` of a zero-extended 32-bit value by a constant in (0, 2^32) become the 32-bit operation, zero-extended. A local counts as zero-extended when every write keeps it below 2^32 (computed as a greatest fixpoint, also used by the verifier inside loops). The validator relates the two forms only after Z3 proves the lemma for that constant. On the three meld-fused monitors modules it narrows 2 of 3 such operations; `--verify` proves every function.

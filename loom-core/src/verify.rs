@@ -3818,19 +3818,11 @@ impl TranslationValidator {
             crate::stats::note_unchanged();
         }
 
-        // PR-K3.2 (Track B): size-threshold fallback. The per-function
-        // Z3 translation validator scales poorly on large bodies — the
-        // calculator_root meld-fused 2.3 MB core hangs >60 minutes
-        // because the validator builds an enormous SMT formula for
-        // every pass on every function. Beyond LOOM_Z3_MAX_INSTRUCTIONS
-        // (default 2000), we skip Z3 and rely on the parallel stack
-        // validator that every pass already wraps the transform in.
-        //
-        // This is conservative-over-fast in the OTHER direction from
-        // CLAUDE.md's usual rule: we'd rather LOOM ship a result that
-        // we couldn't deeply verify than fail to ship at all on real
-        // workloads. Future PR could replace this with chunked
-        // verification (verify each Block/Loop independently).
+        // Size bound (PR-K3.2). The validator's formula grows with the body;
+        // a meld-fused 2.3 MB core ran over 60 minutes without it. Beyond
+        // LOOM_Z3_MAX_INSTRUCTIONS (default 2000) no proof is attempted, so a
+        // changed body is REJECTED and the function keeps its pre-pass code
+        // (#577). An unchanged body is the identity and needs no proof.
         let max_instructions: usize = std::env::var("LOOM_Z3_MAX_INSTRUCTIONS")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -3838,14 +3830,21 @@ impl TranslationValidator {
         let n_instr =
             count_function_instructions(&self.original).max(count_function_instructions(optimized));
         if n_instr > max_instructions {
-            // #331: this is NOT a revert. The transform is KEPT — `Ok(())`
-            // means the caller accepts it — so recording it in the revert
-            // counters made `--stats` print "N function(s) reverted" for
-            // functions that shipped. A stat that names the wrong outcome is
-            // worse than no stat: it reads as evidence verification did its
-            // job, in exactly the case where it did not run.
-            crate::stats::record_kept_unproven(crate::stats::KeptReason::OverSizeThreshold);
-            return Ok(());
+            if self.original.instructions == optimized.instructions
+                && self.original.locals == optimized.locals
+                && self.original.signature == optimized.signature
+            {
+                crate::stats::record_proven();
+                return Ok(());
+            }
+            note_deferral_reason("instructions-over-threshold");
+            return Err(anyhow!(
+                "{}: {} instructions exceeds the limit of {} (LOOM_Z3_MAX_INSTRUCTIONS) \
+                 - optimization rejected (unproven)",
+                self.pass_name,
+                n_instr,
+                max_instructions
+            ));
         }
 
         // #347 — MEMORY-OPERATION bound, beside the instruction bound above.
@@ -3871,8 +3870,8 @@ impl TranslationValidator {
         //    than the search the timeout guards.
         //
         // Over the bound the new engine is tried first (#448, below). If it
-        // does not prove the transform, the transform is REJECTED, not kept —
-        // unlike the instruction bound above; the branch below says why. The
+        // does not prove the transform, the transform is REJECTED, not kept,
+        // as with the instruction bound above; the branch below says why. The
         // rejection is counted by `--stats` as a revert tagged
         // `memory-ops-over-threshold` and printed under `LOOM_VERBOSE_REVERTS`,
         // because a deferral nobody can see is the failure mode this project
@@ -3892,8 +3891,7 @@ impl TranslationValidator {
             .and_then(|s| s.parse().ok())
             .unwrap_or(DEFAULT_MEMORY_BOUND_INSTRUCTION_FLOOR);
         if n_memory_ops > max_memory_ops && n_instr > memory_bound_floor {
-            // REVERT, not keep — deliberately unlike the instruction bound
-            // directly above.
+            // REVERT, not keep, as the instruction bound directly above does.
             //
             // Returning `Ok(())` would accept a transform nothing verified,
             // and at a default this low that would ship thousands of unproven
@@ -3902,10 +3900,6 @@ impl TranslationValidator {
             // optimization". Refusing costs optimization on memory-dense
             // inlines and costs nothing in safety, which is what makes a bound
             // this aggressive defensible at all.
-            //
-            // The instruction bound above still keeps. That inconsistency is
-            // real and is left visible rather than quietly harmonised here —
-            // changing long-shipped behaviour belongs in its own change.
             //
             // #448: the bound exists because Z3's ARRAY theory is quadratic in
             // memory operations, and the new engine does not use it. So before
