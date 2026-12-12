@@ -1185,6 +1185,31 @@ pub(crate) mod ordeal_backend {
             "ordeal"
         }
     }
+    impl OrdealRuleSolver {
+        /// [`RuleSolver::prove_rule_equiv`] with a wall-clock bound: an
+        /// obligation ordeal does not decide within `timeout_ms` is
+        /// `Unknown`, so the caller keeps the original.
+        pub fn prove_rule_equiv_with_deadline(
+            &self,
+            lhs: &RuleTerm,
+            rhs: &RuleTerm,
+            timeout_ms: u64,
+        ) -> RuleVerdict {
+            let (Some(l), Some(r)) = (lower_to_ordeal(lhs), lower_to_ordeal(rhs)) else {
+                return RuleVerdict::Unknown;
+            };
+            let mut solver = Solver::new();
+            solver.assert(BoolTerm::Ne(Box::new(l), Box::new(r)));
+            match solver.check_with_deadline(timeout_ms) {
+                CheckResult::Unsat(cert) => match cert.recheck() {
+                    Ok(()) => RuleVerdict::Proven,
+                    Err(_) => RuleVerdict::Unknown,
+                },
+                CheckResult::Sat(model) => RuleVerdict::Disproven(render_model(&model)),
+                CheckResult::Unknown => RuleVerdict::Unknown,
+            }
+        }
+    }
 }
 
 /// When verification is disabled, ordeal is unavailable and always reports

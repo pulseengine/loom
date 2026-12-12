@@ -9009,6 +9009,9 @@ fn low_half_if_zero_extended(v: &BV) -> Option<BV> {
 /// divisor is true, but relating a 64-bit divider to a 32-bit one is beyond
 /// what Z3 decides here (no answer after nine minutes), so it is not relied
 /// on.
+///
+/// The engine is chosen by `LOOM_VERIFY_BACKEND`, through the same rule
+/// solvers as the algebraic rules.
 #[cfg(feature = "verification")]
 fn narrow_division_lemma_holds(rem: bool, c: u32) -> bool {
     use std::collections::HashMap;
@@ -9021,18 +9024,44 @@ fn narrow_division_lemma_holds(rem: bool, c: u32) -> bool {
     if let Some(known) = cache.lock().ok().and_then(|m| m.get(&(rem, c)).copied()) {
         return known;
     }
-    let a = BV::new_const("narrow_division_lemma_a", 32);
-    let (wide_c, narrow_c) = (BV::from_u64(c as u64, 64), BV::from_u64(c as u64, 32));
+    use crate::rule_solver::{
+        DifferentialRuleSolver, OrdealRuleSolver, RuleSolver, RuleTerm, VerifyBackend, Z3RuleSolver,
+    };
+    let a = RuleTerm::new_const("narrow_division_lemma_a", 32);
+    let (wide_c, narrow_c) = (
+        RuleTerm::from_u64(c as u64, 64),
+        RuleTerm::from_u64(c as u64, 32),
+    );
     let wide_a = a.zero_ext(32);
     let (wide, narrow) = if rem {
-        (wide_a.bvurem(&wide_c), a.bvurem(&narrow_c))
+        (wide_a.urem(&wide_c), a.urem(&narrow_c))
     } else {
-        (wide_a.bvudiv(&wide_c), a.bvudiv(&narrow_c))
+        (wide_a.udiv(&wide_c), a.udiv(&narrow_c))
     };
-    let solver = Solver::new();
-    solver.assert(wide.eq(narrow.zero_ext(32)).not());
-    crate::stats::note_z3_check();
-    let proven = matches!(solver.check(), SatResult::Unsat);
+    let narrow = narrow.zero_ext(32);
+    // The engine follows LOOM_VERIFY_BACKEND like every other obligation:
+    // ordeal's Unsat is accepted only after its certificate re-checks, and
+    // `both` panics when the engines disagree (#313).
+    let verdict = match VerifyBackend::from_env() {
+        VerifyBackend::Z3 => {
+            crate::stats::note_z3_check();
+            Z3RuleSolver.prove_rule_equiv(&wide, &narrow)
+        }
+        VerifyBackend::Ordeal => {
+            crate::stats::note_ordeal_decision();
+            OrdealRuleSolver.prove_rule_equiv_with_deadline(
+                &wide,
+                &narrow,
+                crate::verify_solver::ordeal_timeout_ms(),
+            )
+        }
+        VerifyBackend::Both => {
+            crate::stats::note_z3_check();
+            crate::stats::note_ordeal_decision();
+            DifferentialRuleSolver.prove_rule_equiv(&wide, &narrow)
+        }
+    };
+    let proven = verdict.is_proven();
     if let Ok(mut m) = cache.lock() {
         m.insert((rem, c), proven);
     }
@@ -9140,6 +9169,58 @@ fn pages_in_range(pages: &BV, log2: u32) -> Cond {
 /// #457: the byte size of a memory follows its declared page size.
 #[cfg(all(test, feature = "verification"))]
 mod page_size_tests_457 {
+    /// The narrowing lemma under ordeal: proven with a re-checked
+    /// certificate for divisors across the range, and a wrong variant (the
+    /// wide side divided by c + 1) is refuted. Times each ordeal decision.
+    #[test]
+    fn narrow_division_lemma_is_decided_by_ordeal() {
+        use crate::rule_solver::{OrdealRuleSolver, RuleTerm, RuleVerdict};
+        for rem in [false, true] {
+            for c in [1u32, 3, 7, 10, 1000, 65_537, 0x8000_0000, u32::MAX] {
+                let a = RuleTerm::new_const("a", 32);
+                let wide_a = a.zero_ext(32);
+                let (w, n) = (
+                    RuleTerm::from_u64(c as u64, 64),
+                    RuleTerm::from_u64(c as u64, 32),
+                );
+                let (wide, narrow) = if rem {
+                    (wide_a.urem(&w), a.urem(&n))
+                } else {
+                    (wide_a.udiv(&w), a.udiv(&n))
+                };
+                let t = std::time::Instant::now();
+                // 60 s: well above ordeal 0.38.1's slowest case here (rem by
+                // 65537, 7.2 s; pulseengine/ordeal#379).
+                let v = OrdealRuleSolver.prove_rule_equiv_with_deadline(
+                    &wide,
+                    &narrow.zero_ext(32),
+                    60_000,
+                );
+                eprintln!("rem={rem} c={c}: {:?} in {:?}", v.is_proven(), t.elapsed());
+                assert!(v.is_proven(), "rem={rem} c={c}: {v:?}");
+                if c < u32::MAX {
+                    let w1 = RuleTerm::from_u64(c as u64 + 1, 64);
+                    let wrong = if rem {
+                        wide_a.urem(&w1)
+                    } else {
+                        wide_a.udiv(&w1)
+                    };
+                    let v = OrdealRuleSolver.prove_rule_equiv_with_deadline(
+                        &wrong,
+                        &narrow.zero_ext(32),
+                        60_000,
+                    );
+                    if c > 1 || rem {
+                        assert!(
+                            matches!(v, RuleVerdict::Disproven(_)),
+                            "rem={rem} c={c}: {v:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     use super::*;
 
     fn b(c: Cond) -> Bool {
