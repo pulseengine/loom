@@ -9174,7 +9174,7 @@ mod page_size_tests_457 {
     /// wide side divided by c + 1) is refuted. Times each ordeal decision.
     #[test]
     fn narrow_division_lemma_is_decided_by_ordeal() {
-        use crate::rule_solver::{OrdealRuleSolver, RuleSolver, RuleTerm, RuleVerdict};
+        use crate::rule_solver::{OrdealRuleSolver, RuleTerm, RuleVerdict};
         for rem in [false, true] {
             for c in [1u32, 3, 7, 10, 1000, 65_537, 0x8000_0000, u32::MAX] {
                 let a = RuleTerm::new_const("a", 32);
@@ -9189,7 +9189,13 @@ mod page_size_tests_457 {
                     (wide_a.udiv(&w), a.udiv(&n))
                 };
                 let t = std::time::Instant::now();
-                let v = OrdealRuleSolver.prove_rule_equiv(&wide, &narrow.zero_ext(32));
+                // 60 s: well above ordeal 0.38.1's slowest case here (rem by
+                // 65537, 7.2 s; pulseengine/ordeal#379).
+                let v = OrdealRuleSolver.prove_rule_equiv_with_deadline(
+                    &wide,
+                    &narrow.zero_ext(32),
+                    60_000,
+                );
                 eprintln!("rem={rem} c={c}: {:?} in {:?}", v.is_proven(), t.elapsed());
                 assert!(v.is_proven(), "rem={rem} c={c}: {v:?}");
                 if c < u32::MAX {
@@ -9199,7 +9205,11 @@ mod page_size_tests_457 {
                     } else {
                         wide_a.udiv(&w1)
                     };
-                    let v = OrdealRuleSolver.prove_rule_equiv(&wrong, &narrow.zero_ext(32));
+                    let v = OrdealRuleSolver.prove_rule_equiv_with_deadline(
+                        &wrong,
+                        &narrow.zero_ext(32),
+                        60_000,
+                    );
                     if c > 1 || rem {
                         assert!(
                             matches!(v, RuleVerdict::Disproven(_)),
