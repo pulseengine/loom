@@ -481,3 +481,41 @@ artifacts:
     links:
       - type: satisfies
         target: REQ-18
+
+  - id: DD-19
+    type: design-decision
+    title: "ordeal decides every obligation; an undecided obligation reverts; Z3 only in a scheduled cross-check"
+    status: approved
+    description: >
+      Decision (owner, 2026-12-11, #313): ordeal makes every accept or reject
+      in translation validation and --verify. An obligation ordeal does not
+      decide (out of fragment, over a budget, Unknown) reverts the change;
+      it is never handed to Z3. Z3 leaves the default features and every
+      release artifact and stays as a non-default cargo feature that a
+      scheduled CI workflow (nightly and workflow_dispatch) builds to run
+      both engines over the corpus, failing on any disagreement. The
+      migration is the main track for v1.8.0: measure the cost of reverting
+      deferrals (TEST-O3-ORDEAL-BASELINE-GATE), build ordeal terms directly
+      instead of reflecting a Z3 AST (TEST-313-NATIVE-ENCODER), flip the
+      decision path (TEST-O3-ORDEAL-DEFAULT), close the defer reasons largest
+      first (TEST-313-TIER2-SLICE5-SYMBOLIC-MEM, TEST-522-OPAQUE-LEAVES), and
+      remove Z3 from the shipped dependency tree (TEST-313-EXIT-Z3-REMOVED).
+      Floats wait on pulseengine/ordeal#376.
+    fields:
+      rationale: >
+        A certificate loom re-checks is evidence; a Z3 Unsat is not. Keeping
+        Z3 on the decision path keeps the C++ build coupling in every shipped
+        binary and splits the trusted base across two solvers. Measured
+        2026-12-11 on issue254-records-fused.wasm: 7238/7488 attempts proven
+        under either engine, every solver-decided proven attempt decided by
+        ordeal, 223 deferrals, all among rejected attempts, so reverting them
+        is expected to cost little; the baseline gate measures it on the
+        whole corpus before the flip.
+      alternatives: >
+        Alternative 1: ordeal decides and Z3 takes what ordeal defers
+        (rejected by the owner: Z3 stays load-bearing). Alternative 2: Z3
+        shipped but off by default as a user opt-in (rejected by the owner:
+        keeps the C++ coupling in release binaries).
+    links:
+      - type: satisfies
+        target: REQ-19
