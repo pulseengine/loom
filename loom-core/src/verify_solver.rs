@@ -152,7 +152,7 @@ const DEFAULT_ORDEAL_TIMEOUT_MS: u64 = 5000;
 /// Read the ordeal per-obligation deadline from `LOOM_ORDEAL_TIMEOUT_MS`
 /// (default [`DEFAULT_ORDEAL_TIMEOUT_MS`]).
 #[cfg(feature = "verification")]
-fn ordeal_timeout_ms() -> u64 {
+pub(crate) fn ordeal_timeout_ms() -> u64 {
     std::env::var("LOOM_ORDEAL_TIMEOUT_MS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
