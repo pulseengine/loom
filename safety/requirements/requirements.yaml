@@ -388,3 +388,26 @@ artifacts:
     links:
       - type: derives-from
         target: REQ-8
+
+  - id: REQ-19
+    type: requirement
+    title: ordeal decides every verification obligation; Z3 only cross-checks
+    status: approved
+    description: >
+      Every accept or reject in translation validation and in --verify is
+      decided by ordeal, whose Unsat carries a certificate loom re-checks. An
+      obligation ordeal does not decide reverts the change. Z3 is not linked
+      into the default build or any release artifact; it runs only in a
+      scheduled CI cross-check that builds with it, runs both engines and fails
+      on any disagreement. Owner decision 2026-12-11 (#313).
+    fields:
+      priority: must
+      category: interface
+      upstream-ref: "seam:loom-ordeal/ordeal-decides"
+      verification-criteria: >
+        TEST-O3-ORDEAL-DEFAULT and TEST-313-EXIT-Z3-REMOVED verified.
+    links:
+      - type: derives-from
+        target: REQ-1
+      - type: derives-from
+        target: REQ-4

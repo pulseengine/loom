@@ -1240,15 +1240,22 @@ artifacts:
       is what retires that bound, so its evidence must show the obligations are
       now DECIDED by the new engine rather than merely offered to it —
       reachability asserted as a property, per #289.
+      Measured 2026-12-11 on loom-core/tests/fixtures/issue254-records-fused.wasm
+      with LOOM_VERIFY_BACKEND=ordeal: 198 obligations defer as "operand is not
+      a bitvector", all array-sorted whole-memory comparisons. ordeal's sliver
+      is non-extensional by design; loom asks the comparison as a read at a
+      fresh index (ordeal trap.rs memory_differs_at_k).
     fields:
       method: automated-test
       acceptance-criteria:
+        - "Given two memories compared at a fresh index k, an obligation whose memories differ at some address is Sat and one whose memories agree everywhere is Unsat"
+        - "Given the issue254 fixture under ordeal, no obligation defers as an array-sorted operand"
         - "Given a store at symbolic index i and a load at symbolic index j with i == j, the value is forced"
         - "Given i != j proven, the load is NOT forced to the stored value"
         - "Given a memory obligation, it is routed to and DECIDED by the new engine (not deferred to the incumbent)"
         - "Given LOOM_VERIFY_BACKEND=both, memory obligations show no divergence"
     status: draft
-    release: v1.6.0
+    release: v1.8.0
     tags: [v150, verification, solver-migration, memory]
     links:
       - type: verifies
@@ -1269,6 +1276,10 @@ artifacts:
       operations) must be RESOLVED here — reproduced or disproved on the
       record — not transcribed into the new encoding, because transcribing it
       would launder a suspected soundness bug into "new code".
+      Blocked on pulseengine/ordeal#376 (float semantics as an ordeal sliver,
+      an owner decision). Until then float operations stay uninterpreted and a
+      change that depends on them is reverted; #593 removed the float identity
+      rewrites loom had.
     fields:
       method: automated-test
       acceptance-criteria:
@@ -1277,7 +1288,7 @@ artifacts:
         - "The non-singleton valueSet path has a test that FAILS if the path is removed (reachability is the asserted property)"
         - "#283 is resolved on the record: either a reproduction showing distinct float ops unified, or a proof they cannot be"
     status: draft
-    release: v1.7.0
+    release: v1.9.0
     tags: [v150, verification, solver-migration, floats]
     links:
       - type: verifies
@@ -1309,20 +1320,26 @@ artifacts:
       wasi-sdk acceptance criterion below is already met for the CI build; the
       remaining criteria (zero z3 references, glibc floor, musl) still hold
       only for the full retirement.
+      Revised by the owner decision of 2026-12-11 (REQ-19): Z3 stays only as a
+      non-default cargo feature used by the scheduled CI cross-check. musl
+      binaries ship since v1.7.0 (#597).
     fields:
       method: automated-test
       acceptance-criteria:
-        - "Given a full-workspace grep, there are ZERO references to z3 or z3-sys in any manifest, source file or workflow"
+        - "Given the default features and every release build, cargo tree lists no z3, z3-sys or z3-src"
+        - "Given a grep outside the cross-check feature and its workflow, there are ZERO references to z3"
         - "Given the wasm32-wasip2 target, the build succeeds with NO wasi-sdk C++ sysroot present"
         - "Given the release workflow, the #311 glibc-floor assertion is removed and a musl artifact is produced and smoke-run"
         - "Given the dependabot config, the per-pin cranelift-isle ignore entries are removed (superseded by the committed lockfile)"
         - "Given a re-run of the org-wide consumer search, the fork has no consumer outside this repository before it is archived"
     status: draft
-    release: v1.7.0
+    release: v1.8.0
     tags: [v150, verification, solver-migration, release-engineering]
     links:
       - type: verifies
         target: REQ-4
+      - type: verifies
+        target: REQ-19
       - type: verifies
         target: REQ-18
   # #332 / #331 — v1.4.1: the tool must not report more than it checked.
@@ -2175,21 +2192,27 @@ artifacts:
     type: feature
     title: the share of attempts ordeal proves with a re-checked certificate is measured before any default changes (serves O3)
     description: >
-      PLANNED. Serves O3. Go/no-go for the default-engine flip. Run the corpus
-      with LOOM_VERIFY_BACKEND=ordeal; record the certificate share, defer
+      PLANNED. Serves O3. Measures what the flip costs. Run the corpus, the
+      fixtures and the meld-fused modules with ordeal only and every deferral
+      reverted; record proven attempts against the Z3 default, the defer
       reasons, reflected term sizes against MAX_TERM_NODES (4096) and time in
-      docs/measurements/. The flip threshold T is set from this measurement.
-      Below 50% after #522 and slice 5, the default stays Z3.
+      docs/measurements/. Baseline 2026-12-11 on issue254-records-fused.wasm:
+      7238/7488 proven under either engine, the 5 solver-decided attempts all
+      decided by ordeal, 223 obligations deferred (198 array-sorted operand, 20
+      node budget, 4 array shape, 1 floored modulo). Per REQ-19 the flip is
+      decided; this records its cost.
     fields:
       acceptance-criteria:
         - "Given the corpus, the certificate share, defer reasons and term-size distribution are published"
-        - "Given the published share, T is recorded before TEST-O3-ORDEAL-DEFAULT changes any default"
+        - "Given the published numbers, the attempts lost by reverting deferrals are listed per defer reason before TEST-O3-ORDEAL-DEFAULT lands"
     status: draft
-    release: v1.6.0
+    release: v1.8.0
     tags: [north-star-o3, verification, ordeal]
     links:
       - type: verifies
         target: REQ-1
+      - type: verifies
+        target: REQ-19
 
   - id: TEST-522-OPAQUE-LEAVES
     type: feature
@@ -2204,7 +2227,7 @@ artifacts:
         - "Given the corpus, the number of obligations ordeal decides with a certificate rises above the gate baseline"
         - "Given the change, the validator trust ledger lists reflection and opaque leaves"
     status: draft
-    release: v1.6.0
+    release: v1.8.0
     tags: [north-star-o3, verification, ordeal]
     links:
       - type: verifies
@@ -2212,25 +2235,51 @@ artifacts:
 
   - id: TEST-O3-ORDEAL-DEFAULT
     type: feature
-    title: ordeal decides by default when the gate allows, and the validator's obligations run under both engines in a required check (serves O3)
+    title: ordeal is the only engine on the decision path; Z3 runs in a scheduled cross-check (REQ-19, serves O3)
     description: >
-      PLANNED, conditional on TEST-O3-ORDEAL-BASELINE-GATE. Serves O3. ordeal
-      decides; what it defers goes to Z3 and is counted solver_verdict.
-      LOOM_VERIFY_BACKEND=z3 stays an opt-out for one release. The required
-      solver differential extends from the 38 rewrite rules to the validator's
-      obligations over the corpus under both.
+      PLANNED. Serves O3. ordeal decides every obligation, for the passes and
+      for --verify; a deferral reverts the change and is counted. Z3 moves
+      behind a non-default cargo feature. A scheduled workflow (nightly and
+      workflow_dispatch) builds with it, runs LOOM_VERIFY_BACKEND=both over the
+      corpus and fails on any disagreement. Needs the native ordeal encoder
+      (TEST-313-NATIVE-ENCODER).
     fields:
       acceptance-criteria:
-        - "Given the both job, a run routing fewer than the pinned minimum of obligations fails"
+        - "Given the default build, an obligation ordeal defers reverts the change and Z3 is not called"
+        - "Given the cross-check job, a run routing fewer than the pinned minimum of obligations fails"
         - "Given a test-only ordeal stub answering Unsat on a known inequivalent pair, the both job fails with the disagreement message"
         - "Given a corrupted certificate step the refutation needs, the verdict falls back to not proven"
-        - "Given the corpus, the certificate share meets T"
     status: draft
-    release: v1.6.0
+    release: v1.8.0
     tags: [north-star-o3, verification, ordeal]
     links:
       - type: verifies
         target: REQ-1
+      - type: verifies
+        target: REQ-19
+
+  - id: TEST-313-NATIVE-ENCODER
+    type: feature
+    title: the validator builds ordeal terms directly, without a Z3 AST (#313, REQ-19)
+    description: >
+      PLANNED. Today verify.rs builds every obligation as a Z3 AST and
+      verify_solver.rs reflects the finished AST into ordeal. With Z3 off the
+      decision path the encoder must build ordeal terms itself. Uses ordeal's
+      shared-term input (pulseengine/ordeal#374) and whole-call deadline
+      (pulseengine/ordeal#375, merged for v0.39.0). wasm rem_s is emitted as
+      ordeal Srem, so no floored modulo reaches the solver. While Z3 is still
+      in the cross-check build, both encoders run there and must agree.
+    fields:
+      acceptance-criteria:
+        - "Given the default build, no obligation is built as a Z3 term"
+        - "Given the cross-check build, the native encoder and the reflected Z3 encoding agree on every corpus obligation"
+        - "Given a planted encoder change that drops a store, the cross-check job fails"
+    status: draft
+    release: v1.8.0
+    tags: [verification, solver-migration, ordeal]
+    links:
+      - type: verifies
+        target: REQ-19
 
   - id: TEST-O3-SECOND-SOLVER-EXPERIMENT
     type: feature
