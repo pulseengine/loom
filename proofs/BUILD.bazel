@@ -71,6 +71,20 @@ rocq_proof_test(
     deps = [":identity"],
 )
 
+# Narrowing of 64-bit unsigned division and remainder by a 32-bit
+# constant (loom-core verify.rs narrow_division_lemma_holds). Self-contained:
+# it states its own WebAssembly div/rem semantics with the trap at zero.
+rocq_library(
+    name = "narrow_division",
+    srcs = ["simplify/NarrowDivision.v"],
+    visibility = ["//visibility:public"],
+)
+
+rocq_proof_test(
+    name = "narrow_division_test",
+    deps = [":narrow_division"],
+)
+
 # Bitwise optimization proofs
 rocq_library(
     name = "bitwise",
@@ -297,6 +311,7 @@ test_suite(
         "stack_proofs",
         "codec_proofs",
         "isle_proofs",
+        "narrow_division",
     ]
 ]
 

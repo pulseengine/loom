@@ -505,13 +505,11 @@ pub fn verify_shift_left_right_not_identity_i32(n: u32) -> RuleProof {
 // loom-core.
 //
 // c is not zero, so neither side traps and the obligation is value equality.
-// It is discharged per constant: here for a spread of constants, and by the
-// translation validator for the constant at hand every time it accepts a
-// narrowed division (`verify::narrow_division_lemma_holds`).
-//
-// The statement for a variable divisor b (`zext(a) /u zext(b) =
-// zext(a /u b)` for b ≠ 0) is true but is not proven here: Z3 gave no answer
-// in nine minutes. No rewrite relies on it.
+// The per-constant proofs below are spot checks. The translation validator
+// relies on `div_u_narrowing` and `rem_u_narrowing` in
+// proofs/simplify/NarrowDivision.v instead, proven in Rocq for every 32-bit
+// dividend and divisor, zero included (both sides trap there), and it narrows
+// only under their hypotheses (`verify::narrow_unsigned_division`).
 
 /// The constants the narrowing proofs are run for: small ones, the two the
 /// benchmark divides by (60, 11), a power of two, and the extremes.
