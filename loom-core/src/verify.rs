@@ -8997,85 +8997,18 @@ fn low_half_if_zero_extended(v: &BV) -> Option<BV> {
     (upper.as_u64() == Some(0)).then(|| z3::ast::Ast::simplify(&v.extract(31, 0)))
 }
 
-/// Whether the solver proves, for the constant divisor `c` (non-zero, below
-/// 2^32) and every 32-bit `a`:
-///
-/// `zext(a) /u c = zext(a /u c)`, or with `%u` when `rem`.
-///
-/// Decided once per (operation, constant) and remembered. A lemma the solver
-/// does not prove within its time limit is not used.
-///
-/// Only constant divisors are offered. The same statement with a variable
-/// divisor is true, but relating a 64-bit divider to a 32-bit one is beyond
-/// what Z3 decides here (no answer after nine minutes), so it is not relied
-/// on.
-///
-/// The engine is chosen by `LOOM_VERIFY_BACKEND`, through the same rule
-/// solvers as the algebraic rules.
-#[cfg(feature = "verification")]
-fn narrow_division_lemma_holds(rem: bool, c: u32) -> bool {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static PROVEN: OnceLock<Mutex<HashMap<(bool, u32), bool>>> = OnceLock::new();
-    if c == 0 {
-        return false;
-    }
-    let cache = PROVEN.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(known) = cache.lock().ok().and_then(|m| m.get(&(rem, c)).copied()) {
-        return known;
-    }
-    use crate::rule_solver::{
-        DifferentialRuleSolver, OrdealRuleSolver, RuleSolver, RuleTerm, VerifyBackend, Z3RuleSolver,
-    };
-    let a = RuleTerm::new_const("narrow_division_lemma_a", 32);
-    let (wide_c, narrow_c) = (
-        RuleTerm::from_u64(c as u64, 64),
-        RuleTerm::from_u64(c as u64, 32),
-    );
-    let wide_a = a.zero_ext(32);
-    let (wide, narrow) = if rem {
-        (wide_a.urem(&wide_c), a.urem(&narrow_c))
-    } else {
-        (wide_a.udiv(&wide_c), a.udiv(&narrow_c))
-    };
-    let narrow = narrow.zero_ext(32);
-    // The engine follows LOOM_VERIFY_BACKEND like every other obligation:
-    // ordeal's Unsat is accepted only after its certificate re-checks, and
-    // `both` panics when the engines disagree (#313).
-    let verdict = match VerifyBackend::from_env() {
-        VerifyBackend::Z3 => {
-            crate::stats::note_z3_check();
-            Z3RuleSolver.prove_rule_equiv(&wide, &narrow)
-        }
-        VerifyBackend::Ordeal => {
-            crate::stats::note_ordeal_decision();
-            OrdealRuleSolver.prove_rule_equiv_with_deadline(
-                &wide,
-                &narrow,
-                crate::verify_solver::ordeal_timeout_ms(),
-            )
-        }
-        VerifyBackend::Both => {
-            crate::stats::note_z3_check();
-            crate::stats::note_ordeal_decision();
-            DifferentialRuleSolver.prove_rule_equiv(&wide, &narrow)
-        }
-    };
-    let proven = verdict.is_proven();
-    if let Ok(mut m) = cache.lock() {
-        m.insert((rem, c), proven);
-    }
-    proven
-}
-
 /// The trap condition and value of an unsigned division or remainder, with
 /// both operands in the simplifier's normal form, when the solver should not
 /// see the instruction as written:
 ///
-/// - `i64.div_u`/`i64.rem_u` of a dividend visibly below 2^32
-///   ([`low_half_if_zero_extended`]) by a non-zero constant below 2^32, once
-///   [`narrow_division_lemma_holds`] for that constant: the 32-bit operation
-///   on the low halves, zero-extended. Neither form traps;
+/// - `i64.div_u`/`i64.rem_u` whose dividend and divisor are both visibly
+///   below 2^32 ([`low_half_if_zero_extended`]): the 32-bit operation on the
+///   low halves, zero-extended, trapping when the low half of the divisor is
+///   zero. This is `div_u_narrowing` / `rem_u_narrowing` in
+///   `proofs/simplify/NarrowDivision.v`, proven in Rocq for every 32-bit
+///   dividend and divisor, the trap at a zero divisor included. A 64-bit
+///   division with either operand not visibly below 2^32 is outside that
+///   theorem and is left as written;
 /// - `i32.div_u`/`i32.rem_u`: itself, on simplified operands, so that
 ///   `wrap_i64(extend_i32_u(x))` as an operand is `x` here as well.
 ///
@@ -9090,12 +9023,10 @@ fn narrow_unsigned_division(instr: &Instruction, lhs: &BV, rhs: &BV) -> Option<(
     };
     let wide = matches!(instr, Instruction::I64DivU | Instruction::I64RemU);
     let (a, b) = if wide {
+        // The hypotheses of the Rocq theorems: both operands are 32-bit
+        // values zero-extended to 64 bits.
         let a = low_half_if_zero_extended(lhs)?;
         let b = low_half_if_zero_extended(rhs)?;
-        let c = u32::try_from(b.as_u64()?).ok()?;
-        if !narrow_division_lemma_holds(rem, c) {
-            return None;
-        }
         (a, b)
     } else {
         if lhs.get_size() != 32 || rhs.get_size() != 32 {
@@ -9169,55 +9100,42 @@ fn pages_in_range(pages: &BV, log2: u32) -> Cond {
 /// #457: the byte size of a memory follows its declared page size.
 #[cfg(all(test, feature = "verification"))]
 mod page_size_tests_457 {
-    /// The narrowing lemma under ordeal: proven with a re-checked
-    /// certificate for divisors across the range, and a wrong variant (the
-    /// wide side divided by c + 1) is refuted. Times each ordeal decision.
+    /// The narrowing applies exactly under the hypotheses of `div_u_narrowing`
+    /// and `rem_u_narrowing` in proofs/simplify/NarrowDivision.v: both
+    /// operands zero-extended from 32 bits, the divisor constant or not, zero
+    /// included (both forms trap there). A divisor or dividend that is not
+    /// visibly below 2^32 is refused, not rewritten.
     #[test]
-    fn narrow_division_lemma_is_decided_by_ordeal() {
-        use crate::rule_solver::{OrdealRuleSolver, RuleTerm, RuleVerdict};
-        for rem in [false, true] {
-            for c in [1u32, 3, 7, 10, 1000, 65_537, 0x8000_0000, u32::MAX] {
-                let a = RuleTerm::new_const("a", 32);
-                let wide_a = a.zero_ext(32);
-                let (w, n) = (
-                    RuleTerm::from_u64(c as u64, 64),
-                    RuleTerm::from_u64(c as u64, 32),
-                );
-                let (wide, narrow) = if rem {
-                    (wide_a.urem(&w), a.urem(&n))
-                } else {
-                    (wide_a.udiv(&w), a.udiv(&n))
-                };
-                let t = std::time::Instant::now();
-                // 60 s: well above ordeal 0.38.1's slowest case here (rem by
-                // 65537, 7.2 s; pulseengine/ordeal#379).
-                let v = OrdealRuleSolver.prove_rule_equiv_with_deadline(
-                    &wide,
-                    &narrow.zero_ext(32),
-                    60_000,
-                );
-                eprintln!("rem={rem} c={c}: {:?} in {:?}", v.is_proven(), t.elapsed());
-                assert!(v.is_proven(), "rem={rem} c={c}: {v:?}");
-                if c < u32::MAX {
-                    let w1 = RuleTerm::from_u64(c as u64 + 1, 64);
-                    let wrong = if rem {
-                        wide_a.urem(&w1)
-                    } else {
-                        wide_a.udiv(&w1)
-                    };
-                    let v = OrdealRuleSolver.prove_rule_equiv_with_deadline(
-                        &wrong,
-                        &narrow.zero_ext(32),
-                        60_000,
-                    );
-                    if c > 1 || rem {
-                        assert!(
-                            matches!(v, RuleVerdict::Disproven(_)),
-                            "rem={rem} c={c}: {v:?}"
-                        );
-                    }
-                }
+    fn narrow_division_applies_only_under_the_rocq_hypotheses() {
+        let a = BV::new_const("a", 32);
+        let d = BV::new_const("d", 32);
+        let wide_var = BV::new_const("w", 64);
+        let wide_a = a.zero_ext(32);
+        for (instr, narrow) in [
+            (Instruction::I64DivU, Instruction::I32DivU),
+            (Instruction::I64RemU, Instruction::I32RemU),
+        ] {
+            // Inside: constants across the 32-bit range, zero and a
+            // zero-extended variable.
+            for c in [0u64, 1, 7, 65_537, 0x8000_0000, u32::MAX as u64] {
+                let (trap, value) = narrow_unsigned_division(&instr, &wide_a, &BV::from_u64(c, 64))
+                    .unwrap_or_else(|| panic!("{instr:?} by {c} not narrowed"));
+                let (ntrap, nvalue) =
+                    narrow_unsigned_division(&narrow, &a, &BV::from_u64(c, 32)).unwrap();
+                assert_eq!(value, nvalue.zero_ext(32), "{instr:?} by {c}");
+                assert_eq!(trap, ntrap, "{instr:?} by {c}");
             }
+            assert!(narrow_unsigned_division(&instr, &wide_a, &d.zero_ext(32)).is_some());
+            // Outside: a divisor at or above 2^32, a divisor or dividend
+            // with unknown upper bits.
+            for c in [1u64 << 32, (1u64 << 32) + 1, u64::MAX] {
+                assert!(
+                    narrow_unsigned_division(&instr, &wide_a, &BV::from_u64(c, 64)).is_none(),
+                    "{instr:?} by {c:#x} narrowed outside the theorem"
+                );
+            }
+            assert!(narrow_unsigned_division(&instr, &wide_a, &wide_var).is_none());
+            assert!(narrow_unsigned_division(&instr, &wide_var, &BV::from_u64(10, 64)).is_none());
         }
     }
 
