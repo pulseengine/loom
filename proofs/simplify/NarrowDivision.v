@@ -109,15 +109,6 @@ Proof.
   intro a. unfold bvudiv, extend_u, wrap32. simpl. discriminate.
 Qed.
 
-(** PLANTED FALSE VARIANT (removed before merge): the divisor ranges over
-    64 bits. False at [a = 0], [c = 2^32]: the wide side divides by 2^32 and
-    gives [Some 0], the narrow side divides by [wrap32 c = 0] and traps.
-    The Rocq job must fail on this file. *)
-Theorem div_u_narrowing_64bit_divisor : forall a c,
-  i64_div_u (extend_u a) c = option_map extend_u (i32_div_u a c).
-Proof.
-  intros a c. unfold i64_div_u, i32_div_u, extend_u.
-  rewrite !wrap64_wrap32.
-  destruct (wrap32 c =? 0) eqn:Hc; [reflexivity |].
-  simpl. f_equal.
-Qed.
+(** What the two narrowing theorems rest on; printed in the build log. *)
+Print Assumptions div_u_narrowing.
+Print Assumptions rem_u_narrowing.
