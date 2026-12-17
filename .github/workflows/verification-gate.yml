@@ -59,7 +59,9 @@ jobs:
     # here would be tight on a warm cache and impossible on a cold one. Setting
     # a budget the job might not meet is the precise mistake this change
     # exists to correct, and it would be a poor one to repeat in the fix.
-    timeout-minutes: 45
+    # 75: the two steps after it add a loom-cli release build, three test
+    # binaries and a corpus run under both engines.
+    timeout-minutes: 75
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -98,6 +100,32 @@ jobs:
           cargo test --locked --release --lib -p loom-core --features verification -- \
             test_verify_all_rules --color never 2>&1 | tee solver-differential.out
           grep -qE '^test result: ok\. 1 passed' solver-differential.out
+      - name: The validator rejects wrong rewrites and accepts right ones
+        run: |
+          set -euo pipefail
+          # Accept/reject pairs for branches that discard an operand and for
+          # globals across calls. The file is
+          # #![cfg(feature = "verification")], so without the feature it
+          # compiles to zero tests and exits 0; the pinned count makes that red.
+          cargo test --locked --release -p loom-core --features verification \
+            --test validator_discard_and_call_globals -- --color never 2>&1 | tee validator-pairs.out
+          grep -qE '^test result: ok\. 5 passed' validator-pairs.out
+      - name: Both engines re-check the corpus (TEST-RECHECK-BOTH-CORPUS)
+        run: |
+          set -euo pipefail
+          # The same commands as TEST-RECHECK-BOTH-CORPUS in
+          # safety/requirements/verification.yaml, run here because the
+          # Verification Gate sweep that also runs them is not a required check.
+          cargo test --locked --release --lib -p loom-core --features verification -- \
+            recheck_classifies_verdict_pairs both_backend_counts_rechecked_and_deferred_obligations \
+            --color never 2>&1 | tee recheck-unit.out
+          grep -qE '^test result: ok\. 2 passed' recheck-unit.out
+          cargo test --locked --release -p loom-cli --bin loom -- \
+            solver_disagreement_fails_the_run --color never 2>&1 | tee recheck-cli.out
+          grep -qE '^test result: ok\. 1 passed' recheck-cli.out
+          cargo build --locked --release -p loom-cli
+          scripts/recheck_corpus.sh \
+            "$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/loom" 0.20
 
   # Artifact validation runs here rather than in ci.yml because this workflow
   # runs on merge_group: a required context must report in the merge queue,
