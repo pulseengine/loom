@@ -2097,6 +2097,7 @@ fn verify_loops_kinduction(
 
             // Check satisfiability
             crate::stats::note_z3_check();
+            crate::stats::note_outside_seam("loop k-induction");
             match solver.check() {
                 SatResult::Unsat => {
                     // UNSAT means all_equal is always true
@@ -7324,6 +7325,7 @@ fn check_globals_preserved(
     let solver = Solver::new();
     solver.assert(eq.not());
     crate::stats::note_z3_check();
+    crate::stats::note_outside_seam("globals preserved");
     match solver.check() {
         SatResult::Unsat => Ok(true),
         SatResult::Sat => {

@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `loom optimize --proven-safe FILE` writes the access list synth reads with `--proven-safe` (schema `scry/safe-accesses/v1`, #581): each load or store of memory 0 whose address is an `i32.const` literal and whose last byte lies inside the declared minimum memory, keyed by the sha256 of the written file. The list is computed from the written bytes, parsed again. Functions containing `nop` are left out: synth 0.91.0 numbers operators without `nop`, synth after synth#1850 with it, and only nop-free functions get the same numbers under both. On the meld-fused monitors modules it lists 58, 22 and 41 accesses; synth 0.91.0 accepts each list and elides every listed guard.
 
+- `--stats-json` reports an `obligations` block: every translation-validation obligation that reached a solver, split into decided by both engines (agreed, one undecided, disagreed), decided by one engine, Z3-only by ordeal's deferral reason, and Z3-only outside the solver seam. Under `LOOM_VERIFY_BACKEND=both`, `loom optimize` exits non-zero when Z3 and ordeal decide an obligation differently; the function is still reverted. `scripts/recheck_corpus.sh` runs the repository corpus that way in the Verification Gate (TEST-RECHECK-BOTH-CORPUS): 151 of 379 obligations (39.8%) are decided by both, 0 disagree.
+
+### Changed
+
+- 64-bit `div_u`/`rem_u` with both operands zero-extended from 32 bits are validated through `div_u_narrowing`/`rem_u_narrowing`, proven in Rocq (`proofs/simplify/NarrowDivision.v`, #605), instead of a solver query per divisor.
+
 ## [1.7.0] - 2026-12-11
 
 loom v1.0.0 through v1.6.0 keep a changed function body over 2000

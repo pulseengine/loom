@@ -484,6 +484,90 @@ pub fn note_ordeal_decision() {
     });
 }
 
+/// Where each translation-validation obligation that reached a solver was
+/// decided, counted over the whole process (D-20261217-loom-recheck).
+///
+/// An obligation is either offered to the solver seam or checked by Z3
+/// without being offered. An offered one is either decided there (under
+/// `LOOM_VERIFY_BACKEND=both`, by both engines) or deferred with a reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObligationCounts {
+    /// Decided at the seam by both engines, with the same verdict.
+    pub both_agreed: u64,
+    /// Offered under `both`; one engine gave no answer within its budget.
+    pub both_one_undecided: u64,
+    /// Offered under `both`; one engine proved what the other disproved.
+    pub both_disagreed: u64,
+    /// Decided at the seam by a single engine (`ordeal` mode).
+    pub seam_single_engine: u64,
+    /// Offered to the seam and left to Z3, by ordeal's deferral reason.
+    pub deferred_by_reason: BTreeMap<String, u64>,
+    /// Checked by Z3 without being offered to the seam, by call site.
+    pub outside_seam_by_site: BTreeMap<String, u64>,
+}
+
+/// The verdict pair of one obligation decided under `both`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recheck {
+    /// Same verdict from both engines.
+    Agreed,
+    /// One engine returned unknown.
+    OneUndecided,
+    /// Proven by one engine, disproven by the other.
+    Disagreed,
+}
+
+fn obligations() -> &'static Mutex<ObligationCounts> {
+    static OBLIGATIONS: OnceLock<Mutex<ObligationCounts>> = OnceLock::new();
+    OBLIGATIONS.get_or_init(|| Mutex::new(ObligationCounts::default()))
+}
+
+/// Record the verdict pair of an obligation decided under `both`.
+pub fn note_recheck(r: Recheck) {
+    let mut o = obligations().lock().expect("obligation mutex poisoned");
+    match r {
+        Recheck::Agreed => o.both_agreed += 1,
+        Recheck::OneUndecided => o.both_one_undecided += 1,
+        Recheck::Disagreed => o.both_disagreed += 1,
+    }
+}
+
+/// Record an obligation decided at the seam by one engine.
+pub fn note_seam_single_engine() {
+    obligations()
+        .lock()
+        .expect("obligation mutex poisoned")
+        .seam_single_engine += 1;
+}
+
+/// Record an obligation the seam deferred, with ordeal's reason.
+pub fn note_seam_deferred(reason: &str) {
+    *obligations()
+        .lock()
+        .expect("obligation mutex poisoned")
+        .deferred_by_reason
+        .entry(reason.to_string())
+        .or_insert(0) += 1;
+}
+
+/// Record a Z3 check of an obligation that was never offered to the seam.
+pub fn note_outside_seam(site: &str) {
+    *obligations()
+        .lock()
+        .expect("obligation mutex poisoned")
+        .outside_seam_by_site
+        .entry(site.to_string())
+        .or_insert(0) += 1;
+}
+
+/// The obligation counts so far.
+pub fn obligation_counts() -> ObligationCounts {
+    obligations()
+        .lock()
+        .expect("obligation mutex poisoned")
+        .clone()
+}
+
 fn engine_of(p: &Pending) -> Engine {
     if p.unchanged && p.ordeal == 0 && p.z3 == 0 {
         return Engine::Unchanged;

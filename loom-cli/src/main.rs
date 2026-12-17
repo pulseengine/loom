@@ -442,6 +442,16 @@ fn stats_json_document() -> serde_json::Value {
         })
         .collect();
 
+    let ob = loom_core::stats::obligation_counts();
+    let deferred: u64 = ob.deferred_by_reason.values().sum();
+    let outside: u64 = ob.outside_seam_by_site.values().sum();
+    let offered = ob.both_agreed
+        + ob.both_one_undecided
+        + ob.both_disagreed
+        + ob.seam_single_engine
+        + deferred
+        + outside;
+
     json!({
         "schema": "loom-stats/1",
         "loom_version": env!("CARGO_PKG_VERSION"),
@@ -475,6 +485,20 @@ fn stats_json_document() -> serde_json::Value {
             "kept_unproven": coverage.total_kept_unproven(),
             "reverted": coverage.reverted,
         },
+        // Every translation-validation obligation that reached a solver,
+        // by who decided it (D-20261217-loom-recheck). `both_*` only count
+        // under LOOM_VERIFY_BACKEND=both; `rechecked_share` is both_agreed
+        // over `total`.
+        "obligations": {
+            "total": offered,
+            "both_agreed": ob.both_agreed,
+            "both_one_undecided": ob.both_one_undecided,
+            "both_disagreed": ob.both_disagreed,
+            "seam_single_engine": ob.seam_single_engine,
+            "z3_only_deferred_by_reason": ob.deferred_by_reason,
+            "z3_only_outside_seam_by_site": ob.outside_seam_by_site,
+            "rechecked_share": if offered == 0 { 0.0 } else { ob.both_agreed as f64 / offered as f64 },
+        },
         "records": records,
     })
 }
@@ -499,6 +523,22 @@ fn write_proven_safe(output: &str, path: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Under `LOOM_VERIFY_BACKEND=both`, a function whose obligation Z3 and
+/// ordeal decided differently is reverted (the validator catches the
+/// disagreement panic), so the output stays correct. The run still fails:
+/// a disagreement is a solver or encoding bug to investigate, and a CI run
+/// over a corpus must not pass over one.
+fn fail_on_solver_disagreement(disagreed: u64) -> Result<()> {
+    if disagreed == 0 {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "{disagreed} translation-validation obligation(s) were proven by one solver and \
+         disproven by the other (LOOM_VERIFY_BACKEND=both); the functions were reverted, \
+         but the disagreement must be investigated"
+    ))
 }
 
 /// Write the `--stats-json` document to `path`.
@@ -1544,6 +1584,7 @@ fn main() -> Result<()> {
             if let Some(path) = proven_safe {
                 write_proven_safe(output_path_for_list.as_str(), &path)?;
             }
+            fail_on_solver_disagreement(loom_core::stats::obligation_counts().both_disagreed)?;
         }
 
         Some(Commands::Verify { isle_file }) => {
@@ -1578,6 +1619,17 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// A disagreement fails the run; none does not.
+    #[test]
+    fn solver_disagreement_fails_the_run() {
+        assert!(fail_on_solver_disagreement(0).is_ok());
+        let e = fail_on_solver_disagreement(2).unwrap_err().to_string();
+        assert!(
+            e.starts_with("2 translation-validation obligation(s)"),
+            "{e}"
+        );
+    }
+
     use super::*;
     use std::fs;
 
