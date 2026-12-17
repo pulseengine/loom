@@ -10066,12 +10066,12 @@ fn exec_acyclic(
                 }
                 let rhs = state.stack[n - 1].clone();
                 let lhs = state.stack[n - 2].clone();
-                // An unsigned 64-bit division of a value visibly below 2^32
-                // by a constant is encoded as the 32-bit division, once the
-                // solver has proven the two equal for that constant. A
-                // division and its narrowed form then give the same term
-                // inside the function's obligation, which would otherwise
-                // carry a 64-bit divider through every path condition.
+                // An unsigned 64-bit division whose operands are both visibly
+                // below 2^32 is encoded as the 32-bit division, as proven in
+                // proofs/simplify/NarrowDivision.v. A division and its
+                // narrowed form then give the same term inside the
+                // function's obligation, which would otherwise carry a 64-bit
+                // divider through every path condition.
                 if let Some(narrowed) = narrow_unsigned_division(instr, &lhs, &rhs) {
                     let (trap, value) = narrowed;
                     acyclic_trap_if(state, cx, Cond::of(trap));
