@@ -1032,7 +1032,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- the_four_trapping_ops_match_a_spec_table
         - run: cargo test --release --lib -p loom-core --features verification -- slice_two_and_trap_gate_share_one_trap_rule
         - run: cargo test --release --lib -p loom-core --features verification -- tier2_slice2_div_obligations_are_routed_and_decided
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 578 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 580 passed'"
     status: verified
     release: v1.6.0
     tags: [v150, verification, solver-migration, traps]
@@ -1097,7 +1097,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_a_pure_call_is_not_a_constant
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_one_name_two_signatures_is_refused
         - run: cargo test --release --lib -p loom-core --features verification -- out_of_fragment_obligations_are_refused
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 578 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 580 passed'"
     status: verified
     release: v1.5.0
     tags: [v150, verification, solver-migration]
@@ -2187,6 +2187,43 @@ artifacts:
     links:
       - type: verifies
         target: REQ-3
+
+  - id: TEST-RECHECK-BOTH-CORPUS
+    type: feature
+    title: Every in-fragment obligation on the repo corpus is decided by ordeal and Z3 alike
+    description: >
+      Owner decision D-20261217-loom-recheck. scripts/recheck_corpus.sh runs
+      `loom optimize` with LOOM_VERIFY_BACKEND=both over every tracked wat/wasm
+      file outside fuzz/ except six fixtures loom does not parse, and reads the
+      `obligations` block of --stats-json. Under `both`, an obligation inside
+      ordeal's fragment is decided by both engines; a Proven/Disproven split
+      is counted and makes `loom optimize` exit non-zero, even though the
+      validator has already reverted that function. Obligations ordeal defers
+      stay Z3-only and are reported by reason. First measurement (main
+      d54214c, ordeal 0.38.1): 379 obligations over 52 files; 151 (39.8%)
+      decided by both and agreed, 0 disagreed, 0 with one engine undecided;
+      Z3-only: 201 memory arrays passed to call/loop summaries ("operand is
+      not a bitvector"), 22 over the node budget, 4 other array terms, 1
+      floored modulo. No obligation reached Z3 outside the seam.
+    fields:
+      method: automated-test
+      acceptance-criteria:
+        - "PROVEN: given the corpus, every parsing file optimizes under LOOM_VERIFY_BACKEND=both with 0 disagreements"
+        - "PROVEN: given the corpus, at least one obligation reaches a solver, and at least 20% are decided by both engines (kill criterion of the decision)"
+        - "PROVEN: given verdict pairs, only Proven against Disproven is classified as a disagreement (recheck_classifies_verdict_pairs, red when the classification is inverted)"
+        - "PROVEN: given a disagreement count above zero, the CLI returns an error (solver_disagreement_fails_the_run)"
+        - "SCOPE: the six fixtures loom does not parse, fuzz/, and inputs outside the repository are not covered"
+      steps:
+        - run: cargo test --release --lib -p loom-core --features verification -- recheck_classifies_verdict_pairs both_backend_counts_rechecked_and_deferred_obligations
+        - run: cargo test --release -p loom-cli --bin loom -- solver_disagreement_fails_the_run
+        - run: cargo build --release -p loom-cli
+        - run: "scripts/recheck_corpus.sh \"$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/loom\" 0.20"
+    status: verified
+    release: v1.8.0
+    tags: [verification, solver-migration]
+    links:
+      - type: verifies
+        target: REQ-19
 
   - id: TEST-O3-ORDEAL-BASELINE-GATE
     type: feature

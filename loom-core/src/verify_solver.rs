@@ -313,6 +313,7 @@ fn note_routed() {
 fn note_deferred(reason: DeferReason) {
     DEFERRED.with(|c| c.set(c.get() + 1));
     DEFERRED_BY_REASON.with(|m| *m.borrow_mut().entry(reason.label()).or_insert(0) += 1);
+    crate::stats::note_seam_deferred(reason.label());
     // Same switch the validator already uses for per-function revert detail
     // (loom#145). During the migration an operator needs to be able to see
     // WHY coverage is what it is, not just that it is partial.
@@ -812,13 +813,30 @@ fn trap_guarded(term: &RuleTerm, trap: Option<&RuleBool>) -> RuleTerm {
 }
 
 /// Discharge a reflected obligation on the selected backend.
+/// How the two verdicts of one obligation under `both` relate. Unknown from
+/// either engine is not a disagreement: each runs under a wall-clock budget.
+#[cfg(feature = "verification")]
+fn recheck_of(z3: &RuleVerdict, ordeal: &RuleVerdict) -> crate::stats::Recheck {
+    use crate::stats::Recheck;
+    if matches!(z3, RuleVerdict::Unknown) || matches!(ordeal, RuleVerdict::Unknown) {
+        Recheck::OneUndecided
+    } else if z3.agrees_with(ordeal) {
+        Recheck::Agreed
+    } else {
+        Recheck::Disagreed
+    }
+}
+
 #[cfg(feature = "verification")]
 fn prove(lhs: &RuleTerm, rhs: &RuleTerm, backend: VerifyBackend) -> RuleVerdict {
     match backend {
         // Unreachable in practice (`decide_inner` returns early), but keeping
         // the arm total means adding a backend cannot silently fall through.
         VerifyBackend::Z3 => Z3RuleSolver.prove_rule_equiv(lhs, rhs),
-        VerifyBackend::Ordeal => BoundedOrdealSolver::from_env().prove_rule_equiv(lhs, rhs),
+        VerifyBackend::Ordeal => {
+            crate::stats::note_seam_single_engine();
+            BoundedOrdealSolver::from_env().prove_rule_equiv(lhs, rhs)
+        }
         VerifyBackend::Both => {
             let z3 = Z3RuleSolver.prove_rule_equiv(lhs, rhs);
             let ordeal = BoundedOrdealSolver::from_env().prove_rule_equiv(lhs, rhs);
@@ -826,7 +844,12 @@ fn prove(lhs: &RuleTerm, rhs: &RuleTerm, backend: VerifyBackend) -> RuleVerdict 
             // where the other decides. That is not a disagreement about the
             // obligation: the combined verdict is Unknown, which the callers
             // report as undecided. Only Proven against Disproven contradicts.
-            if matches!(z3, RuleVerdict::Unknown) || matches!(ordeal, RuleVerdict::Unknown) {
+            // Counted before the assertion: the validator catches the panic
+            // and reverts the function, so the counter is what lets
+            // `loom optimize` fail the run on a disagreement.
+            let recheck = recheck_of(&z3, &ordeal);
+            crate::stats::note_recheck(recheck);
+            if recheck == crate::stats::Recheck::OneUndecided {
                 return RuleVerdict::Unknown;
             }
             assert!(
@@ -2302,6 +2325,50 @@ mod tests {
             DeferReason::OutOfFragment("memory array select/store").label(),
             "memory array select/store"
         );
+    }
+
+    /// D-20261217-loom-recheck: the verdict pair of a `both` obligation is
+    /// classified by what each engine said, and only Proven against
+    /// Disproven is a disagreement.
+    #[test]
+    fn recheck_classifies_verdict_pairs() {
+        use crate::stats::Recheck;
+        let p = RuleVerdict::Proven;
+        let d = RuleVerdict::Disproven("x = 1".to_string());
+        let u = RuleVerdict::Unknown;
+        assert_eq!(recheck_of(&p, &p), Recheck::Agreed);
+        assert_eq!(recheck_of(&d, &d), Recheck::Agreed);
+        assert_eq!(recheck_of(&p, &d), Recheck::Disagreed);
+        assert_eq!(recheck_of(&d, &p), Recheck::Disagreed);
+        for (a, b) in [(&p, &u), (&u, &p), (&d, &u), (&u, &u)] {
+            assert_eq!(recheck_of(a, b), Recheck::OneUndecided);
+        }
+    }
+
+    /// An obligation decided at the seam under `both` is counted as
+    /// re-checked, and a deferred one under its reason.
+    #[test]
+    fn both_backend_counts_rechecked_and_deferred_obligations() {
+        let x = BV::new_const("recheck_x", 32);
+        let before = crate::stats::obligation_counts();
+        let outcome = decide_bv_equivalence(&x.bvadd(BV::from_u64(0, 32)), &x, VerifyBackend::Both);
+        assert!(
+            matches!(outcome, SeamOutcome::Decided(RuleVerdict::Proven)),
+            "{outcome:?}"
+        );
+        let after = crate::stats::obligation_counts();
+        assert!(after.both_agreed > before.both_agreed);
+        let reason = DeferReason::WidthMismatch.label();
+        let n = |c: &crate::stats::ObligationCounts| {
+            c.deferred_by_reason.get(reason).copied().unwrap_or(0)
+        };
+        let before = crate::stats::obligation_counts();
+        let wide = BV::new_const("recheck_w", 64);
+        assert!(matches!(
+            decide_bv_equivalence(&wide, &x, VerifyBackend::Both),
+            SeamOutcome::Deferred(_)
+        ));
+        assert!(n(&crate::stats::obligation_counts()) > n(&before));
     }
 
     #[test]
