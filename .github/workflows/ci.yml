@@ -40,33 +40,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+      - name: The docs-only filter gives the expected verdicts
+        run: bash scripts/test_changed_areas.sh
       - id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -uo pipefail
-          run_all() { echo "code=true" >> "$GITHUB_OUTPUT"; echo "→ $1; running the full suite"; exit 0; }
-          [ "$EVENT_NAME" = "pull_request" ] || run_all "event $EVENT_NAME"
-          [ -n "$BASE_SHA" ] || run_all "no base sha"
-          changed="$(git diff --name-only "$BASE_SHA"...HEAD)" || run_all "git diff failed against $BASE_SHA"
-          [ -n "$changed" ] || run_all "git diff returned no paths"
-          echo "changed files:"; echo "$changed"
-          while IFS= read -r f; do
-            case "$f" in
-              *.md|LICENSE|LICENSE-*) ;;
-              *) run_all "non-docs file $f" ;;
-            esac
-            if git grep -qF -- "$(basename "$f")" -- '*.rs'; then
-              run_all "$f is referenced from Rust source"
-            fi
-            # loom#567: a page quoting a checked snippet is tested by the build.
-            if [ -f "$f" ] && grep -qE '^<!-- snippet:' "$f"; then
-              run_all "$f quotes a checked snippet"
-            fi
-          done <<< "$changed"
-          echo "code=false" >> "$GITHUB_OUTPUT"
-          echo "→ docs-only change; skipping the compile/test suite"
+        run: bash scripts/changed-areas.sh
 
   lockfiles:
     name: Lockfiles committed, current and audited
