@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- wasmtime 51.0.2 and cranelift 0.138.2 in `Cargo.lock` and `fuzz/Cargo.lock` fix RUSTSEC-2026-0691, -0692 and -0693. The manifests in `loom-core`, `loom-testing` and `fuzz` require at least 51.0.2.
+
 ### Added
 
 - `loom optimize --proven-safe FILE` writes the access list synth reads with `--proven-safe` (schema `scry/safe-accesses/v1`, #581): each load or store of memory 0 whose address is an `i32.const` literal and whose last byte lies inside the declared minimum memory, keyed by the sha256 of the written file. The list is computed from the written bytes, parsed again. Functions containing `nop` are left out: synth 0.91.0 numbers operators without `nop`, synth after synth#1850 with it, and only nop-free functions get the same numbers under both. On the meld-fused monitors modules it lists 58, 22 and 41 accesses; synth 0.91.0 accepts each list and elides every listed guard.
