@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - wasmtime 51.0.2 and cranelift 0.138.2 in `Cargo.lock` and `fuzz/Cargo.lock` fix RUSTSEC-2026-0691, -0692 and -0693. The manifests in `loom-core`, `loom-testing` and `fuzz` require at least 51.0.2.
+- `varve.toml` pins covalent 2026.12.5, whose wasmtime is 51.0.2 (2026.11.28 dispatched 51.0.0). CI's self-optimization job runs wasmtime and wasm-tools from this layer.
 
 ### Added
 
