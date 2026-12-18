@@ -296,7 +296,7 @@ jobs:
   # The same build as CI's "WASM Build (wasm32-wasip2, no Z3)" job. Upstream
   # z3 does not build for wasm32-wasip2, so the component has no
   # `verification` feature. It is validated, then run under the pinned
-  # wasmtime 50.0.3 the dogfood test uses (Rust 1.100 components need
+  # wasmtime 51.0.2 (RUSTSEC-2026-0691 to -0693 fixed; Rust 1.100 components need
   # wasmtime >= 46.0.0). create-release lists it in SHA256SUMS.txt, so the
   # cosign signature covers it, and attests its provenance.
   build-wasm:
@@ -323,8 +323,8 @@ jobs:
         env:
           WASM_TOOLS_VERSION: 1.263.0
           WASM_TOOLS_SHA256: 21c036c1740a0552124c79c6e2170cb61c5b016005671a6d5bc06cf642165431
-          WASMTIME_VERSION: 50.0.3
-          WASMTIME_SHA256: c59133a9334e96eaca5e26f0d4c35199bfe43ab34049aa254ef4b47af1361476
+          WASMTIME_VERSION: 51.0.2
+          WASMTIME_SHA256: e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/wasm-bin"
