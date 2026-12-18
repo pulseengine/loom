@@ -110,6 +110,18 @@ jobs:
           cargo test --locked --release -p loom-core --features verification \
             --test validator_discard_and_call_globals -- --color never 2>&1 | tee validator-pairs.out
           grep -qE '^test result: ok\. 5 passed' validator-pairs.out
+      - name: The exact executor agrees with wasmtime
+        run: |
+          set -euo pipefail
+          # Runs every function the executor models exactly, from hand-written
+          # shapes and the repository corpus, in wasmtime and fails when the
+          # executor excludes wasmtime's outcome. The module is
+          # #[cfg(all(test, feature = "verification"))], so without the feature
+          # the filter matches nothing and exits 0; the pinned count makes that
+          # red.
+          cargo test --locked --release --lib -p loom-core --features verification -- \
+            conformance --color never 2>&1 | tee conformance.out
+          grep -qE '^test result: ok\. 2 passed' conformance.out
       - name: Both engines re-check the corpus (TEST-RECHECK-BOTH-CORPUS)
         run: |
           set -euo pipefail

@@ -757,8 +757,8 @@ jobs:
           echo "optimized loom.wasm matched loom.wasm on $n inputs, exit codes 1 and 2, and native loom's --version"
 
   # Advisory: the shipped loom.wasm, fused by meld into a core module, must
-  # behave like native loom under kiln (meld 0.70.0 as in varve.toml's covalent
-  # 2026.11.28, kiln v0.9.1). Asserts `--version`, byte-identical `optimize` output on
+  # behave like native loom under kiln (meld and kiln at the versions pinned in
+  # this job's env). Asserts `--version`, byte-identical `optimize` output on
   # tests/corpus/state_machine.wasm, and every documented exit code: 0, 1 (an
   # ordinary failure) and 2 (`loom verify`, EXIT_VERIFY_UNIMPLEMENTED).
   # Advisory because it is not a required check; a failure shows red, and a
