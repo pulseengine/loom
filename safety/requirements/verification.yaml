@@ -186,10 +186,10 @@ artifacts:
       steps:
         - run: |
             set -euo pipefail
-            wt=wasmtime-v50.0.3-x86_64-linux
+            wt=wasmtime-v51.0.2-x86_64-linux
             dir=$(mktemp -d)
-            curl -fsSL -o "$dir/$wt.tar.xz" "https://github.com/bytecodealliance/wasmtime/releases/download/v50.0.3/$wt.tar.xz"
-            echo "c59133a9334e96eaca5e26f0d4c35199bfe43ab34049aa254ef4b47af1361476  $dir/$wt.tar.xz" | sha256sum -c -
+            curl -fsSL -o "$dir/$wt.tar.xz" "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.2/$wt.tar.xz"
+            echo "e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe  $dir/$wt.tar.xz" | sha256sum -c -
             tar xJf "$dir/$wt.tar.xz" -C "$dir"
             rustup target add wasm32-wasip2
             cargo build --release --target wasm32-wasip2 --package loom-cli --no-default-features --features attestation
@@ -227,10 +227,10 @@ artifacts:
       steps:
         - run: |
             set -euo pipefail
-            wt=wasmtime-v50.0.3-x86_64-linux
+            wt=wasmtime-v51.0.2-x86_64-linux
             dir=$(mktemp -d)
-            curl -fsSL -o "$dir/$wt.tar.xz" "https://github.com/bytecodealliance/wasmtime/releases/download/v50.0.3/$wt.tar.xz"
-            echo "c59133a9334e96eaca5e26f0d4c35199bfe43ab34049aa254ef4b47af1361476  $dir/$wt.tar.xz" | sha256sum -c -
+            curl -fsSL -o "$dir/$wt.tar.xz" "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.2/$wt.tar.xz"
+            echo "e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe  $dir/$wt.tar.xz" | sha256sum -c -
             tar xJf "$dir/$wt.tar.xz" -C "$dir"
             rustup target add wasm32-wasip2
             cargo build --release --target wasm32-wasip2 --package loom-cli --no-default-features --features attestation
@@ -1032,7 +1032,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- the_four_trapping_ops_match_a_spec_table
         - run: cargo test --release --lib -p loom-core --features verification -- slice_two_and_trap_gate_share_one_trap_rule
         - run: cargo test --release --lib -p loom-core --features verification -- tier2_slice2_div_obligations_are_routed_and_decided
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 580 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 582 passed'"
     status: verified
     release: v1.6.0
     tags: [v150, verification, solver-migration, traps]
@@ -1097,7 +1097,7 @@ artifacts:
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_a_pure_call_is_not_a_constant
         - run: cargo test --release --lib -p loom-core --features verification -- slice3_one_name_two_signatures_is_refused
         - run: cargo test --release --lib -p loom-core --features verification -- out_of_fragment_obligations_are_refused
-        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 580 passed'"
+        - run: "LOOM_VERIFY_BACKEND=both cargo test --release --lib -p loom-core --features verification 2>&1 | tee /dev/stderr | grep -qE '^test result: ok\\. 582 passed'"
     status: verified
     release: v1.5.0
     tags: [v150, verification, solver-migration]

@@ -14382,3 +14382,8 @@ mod tests {
         assert_eq!(VerificationResult::Failed("x".into()).skip_reason(), None);
     }
 }
+
+/// Executor conformance against wasmtime (card 20261217T140855-0aa37f).
+#[cfg(all(test, feature = "verification"))]
+#[path = "verify_conformance.rs"]
+mod conformance;
