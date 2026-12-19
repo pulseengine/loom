@@ -8,5 +8,5 @@ manifest-version = 1
 [toolchain]
 realm   = "covalent"
 channel = "rolling"
-layer   = "2026.12.5"
-digest  = "sha256:c132d2edadac835f12e8d718f854085b324e169a009e1dda3c003eb8a1a6c455"
+layer   = "2026.12.7"
+digest  = "sha256:8f5b5ac13efb3407f3739a7d1648e1daa3356ccef21f7b6b5924fe6fa5e9c19a"
