@@ -779,7 +779,7 @@ fn optimize_core_module(
         .any(|(name, _)| crate::encode::is_linker_section(name))
     {
         eprintln!(
-            "  Left out the linker sections (linking, reloc.*): they describe the input's code. \
+            "  Leaving out the linker sections (linking, reloc.*): they describe the input's code. \
              A tool that needs them has to run before loom"
         );
     }

@@ -1249,6 +1249,15 @@ pub mod parse {
                     // The encoder will add the name field when re-encoding
                     custom_sections.push((reader.name().to_string(), reader.data().to_vec()));
                 }
+                // Its custom sections would end up in an empty module.
+                Payload::Version {
+                    encoding: wasmparser::Encoding::Component,
+                    ..
+                } => {
+                    return Err(anyhow!(
+                        "unsupported: a component where a module is expected"
+                    ));
+                }
                 // Nothing to keep: the encoder writes its own.
                 Payload::Version { .. }
                 | Payload::DataCountSection { .. }

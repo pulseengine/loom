@@ -45,7 +45,9 @@ fn removed_functions_are_accounted_for_and_verify_passes() {
 fn optimize(name: &str, bytes: &[u8], args: &[&str]) -> (bool, String, bool) {
     let dir = std::env::temp_dir().join(format!("loom-verify-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let (input, output) = (dir.join("in.wasm"), dir.join("out.wasm"));
+    let binary = bytes.starts_with(b"\0asm");
+    let input = dir.join(if binary { "in.wasm" } else { "in.wat" });
+    let output = dir.join("out.wasm");
     std::fs::write(&input, bytes).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_loom"))
         .arg("optimize")
@@ -170,10 +172,39 @@ fn text_input_and_output_keep_the_type_of_a_function() {
     }
 }
 
+/// Without functions in the output there is nothing to prove, and loom says so.
 #[test]
-fn an_empty_component_is_a_component() {
-    let (ok, _, written) = optimize("empty-component", b"\0asm\x0d\0\x01\0", &["--verify"]);
-    assert!(!ok && !written);
+fn verify_does_not_say_proven_without_functions() {
+    let run = |name: &str, text: &str| {
+        let (ok, out, written) = optimize(name, text.as_bytes(), &["--verify", "--allow-growth"]);
+        assert!(ok && written, "{out}");
+        (out.contains(PROVEN), out.contains("nothing to compare"))
+    };
+    assert_eq!(
+        run("no-functions", "(module (memory (export \"m\") 1))"),
+        (false, true)
+    );
+    assert_eq!(
+        run("one-function", "(module (func (export \"f\")))"),
+        (true, false)
+    );
+}
+
+/// A component without core modules is refused, not written as an empty module,
+/// also as text and when it holds custom sections.
+#[test]
+fn a_component_without_modules_is_refused() {
+    let custom = "(component (@custom \"producers\" \"\\00\") (@custom \".debug_info\" \"0123\"))";
+    for text in ["(component)", custom] {
+        let binary = wat::parse_str(text).unwrap();
+        for input in [text.as_bytes(), binary.as_slice()] {
+            for args in [&[][..], &["--allow-growth"], &["--verify"]] {
+                let (ok, out, written) = optimize("no-modules", input, args);
+                assert!(!ok && !written, "{text} {args:?}: {out}");
+                assert!(!out.contains("proven equivalent"), "{out}");
+            }
+        }
+    }
 }
 
 /// The pass list loom prints with a counterexample turns the known false alarm

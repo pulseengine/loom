@@ -1545,7 +1545,12 @@ fn run_verification(original: &[u8], written: &[u8], dce_kept: Option<&[u32]>) -
     if check.unverified.len() > SHOWN {
         println!("  ... and {} more", check.unverified.len() - SHOWN);
     }
-    if check.verified() {
+    if check.verified() && check.output_functions == 0 {
+        println!(
+            "  nothing to compare: the output has no functions. Declarations and constant data match"
+        );
+        Ok(())
+    } else if check.verified() {
         println!("  ✅ every function proven equivalent (return values, globals, memory, traps)");
         Ok(())
     } else if !check.refuted.is_empty() {

@@ -67,7 +67,8 @@ fn only_nested_modules_is_an_error() {
         "(component (import \"f\" (func)) (component {MODULE}) (export \"eeeeeeee\" (func 0)))"
     ))
     .unwrap();
-    assert!(optimize_component(&wasm).is_err());
+    let error = format!("{:#}", optimize_component(&wasm).unwrap_err());
+    assert!(error.contains("no core modules outside"), "{error}");
 }
 
 /// `linking` and `reloc.*` hold offsets into the input's code.

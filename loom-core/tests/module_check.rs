@@ -370,6 +370,30 @@ fn a_function_with_another_type_fails() {
     );
 }
 
+/// Without functions, declarations and constant data are still compared.
+#[test]
+fn a_change_is_caught_in_a_module_without_functions() {
+    let text = r#"(module (memory (export "m") 1) (table (export "t") 2 funcref)
+        (global (export "g") i32 (i32.const 5)) (data (i32.const 8) "abcd"))"#;
+    let original = wat::parse_str(text).unwrap();
+    let check = check_written_module(&original, &original, None).unwrap();
+    assert!(check.verified(), "{check:?}");
+    assert_eq!(check.output_functions, 0);
+    for (from, to, what) in [
+        ("\"m\") 1", "\"m\") 2", "memories"),
+        ("\"t\") 2", "\"t\") 3", "tables"),
+        ("export \"g\"", "export \"h\"", "exports"),
+        ("i32.const 5", "i32.const 6", "start values"),
+        ("abcd", "abce", "constant data"),
+        ("i32.const 8", "i32.const 9", "constant data"),
+    ] {
+        let written = wat::parse_str(text.replacen(from, to, 1)).unwrap();
+        assert_ne!(original, written);
+        let check = check_written_module(&original, &written, None).unwrap();
+        module_level_failure(&check, what);
+    }
+}
+
 /// Data at another address is not the same data.
 #[test]
 fn a_moved_data_segment_fails() {

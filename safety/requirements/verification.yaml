@@ -2546,7 +2546,7 @@ artifacts:
       program is compared before and after, in its parts and its behaviour.
       A component inside a component is copied byte for byte. The linker
       sections (`linking`, `reloc.*`) hold offsets into the input's code: loom
-      never writes them and refuses a module that has them. Proven means
+      leaves them out of code it changed and refuses a module that has them. Proven means
       equal results whenever both versions finish; that the new one finishes
       is not shown.
     fields:
