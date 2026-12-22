@@ -12011,11 +12011,14 @@ fn function_bodies(wasm: &[u8]) -> Result<Vec<(Vec<(u64, String)>, Vec<String>)>
     Ok(out)
 }
 
+/// Where a data segment goes: its memory and the operators of its address.
+type DataPlace = (u32, Vec<String>);
+
 /// The parts of a module loom does not optimize; an absent section is `None`.
 #[derive(Default)]
 struct CopiedSections<'a> {
     /// Per segment its memory and address (`None` if passive) and its bytes.
-    data: Vec<(Option<(u32, Vec<String>)>, &'a [u8])>,
+    data: Vec<(Option<DataPlace>, &'a [u8])>,
     globals: Option<&'a [u8]>,
     /// Types, imports, tables, memories, tags and exports in order, as wasmparser reads
     /// them: loom re-encodes these, so their bytes may differ.

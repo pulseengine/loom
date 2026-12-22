@@ -32,8 +32,9 @@ use wast::{QuoteWat, WastArg, WastDirective, WastExecute, WastInvoke};
 const MIN_WRITTEN: usize = 1500;
 /// Outcomes compared, at least.
 const MIN_OUTCOMES: usize = 35_000;
-/// Programs loom changed, at least.
-const MIN_CHANGED: usize = 500;
+/// Programs loom changed, at least; without a change there is nothing to test.
+const MIN_CHANGED_MODULES: usize = 620;
+const MIN_CHANGED_COMPONENTS: usize = 920;
 
 // ---- parts -----------------------------------------------------------------
 
@@ -607,7 +608,7 @@ fn check_file(path: &Path, wrap: Wrap, scratch: &Path) -> Tally {
     tally
 }
 
-fn check_suite(wrap: Wrap, label: &str) {
+fn check_suite(wrap: Wrap, label: &str, min_changed: usize) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spec");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .expect("read tests/spec")
@@ -656,7 +657,7 @@ fn check_suite(wrap: Wrap, label: &str) {
         total.faults.join("\n")
     );
     let written = total.programs - total.refused;
-    assert!(total.changed >= MIN_CHANGED, "{} changed", total.changed);
+    assert!(total.changed >= min_changed, "{} changed", total.changed);
     assert!(written >= MIN_WRITTEN, "only {written} programs compared");
     assert!(
         total.outcomes >= MIN_OUTCOMES,
@@ -667,12 +668,12 @@ fn check_suite(wrap: Wrap, label: &str) {
 
 #[test]
 fn suite_programs_are_unchanged_as_modules() {
-    check_suite(Wrap::Module, "modules");
+    check_suite(Wrap::Module, "modules", MIN_CHANGED_MODULES);
 }
 
 #[test]
 fn suite_programs_are_unchanged_inside_components() {
-    check_suite(Wrap::Component, "components");
+    check_suite(Wrap::Component, "components", MIN_CHANGED_COMPONENTS);
 }
 
 /// The comparison sees each kind of difference, and allows new function numbers.

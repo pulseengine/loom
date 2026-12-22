@@ -612,12 +612,11 @@ fn size_gate_keeps_input(input_len: usize, optimized_len: usize, allow_growth: b
 }
 
 /// The wasm encoding of the input: the bytes themselves for a binary input,
-/// the re-encoded parse for a WAT input.
+/// the `wat` crate's encoding for a WAT input. Loom's own parser and encoder
+/// stay out of it, because the output is compared with these bytes.
 fn input_as_wasm(input_bytes: &[u8], is_wat_input: bool) -> Result<Vec<u8>> {
     if is_wat_input {
-        let module = loom_core::parse::parse_wat(std::str::from_utf8(input_bytes)?)
-            .context("Failed to parse WAT file")?;
-        loom_core::encode::encode_wasm(&module).context("Failed to encode the input")
+        loom_core::parse::wat_to_wasm(std::str::from_utf8(input_bytes)?)
     } else {
         Ok(input_bytes.to_vec())
     }
@@ -637,11 +636,7 @@ fn write_input_unchanged(
     } else if is_wat_input {
         input_bytes.to_vec()
     } else {
-        let module =
-            loom_core::parse::parse_wasm(input_bytes).context("Failed to parse WASM file")?;
-        loom_core::encode::encode_wat(&module)
-            .context("Failed to encode to WAT")?
-            .into_bytes()
+        loom_core::encode::wasm_to_wat(input_bytes)?.into_bytes()
     };
     write_validated_output(output_path, &output_bytes, &wasm_bytes, input_bytes)
 }
@@ -972,15 +967,8 @@ fn optimize_and_write(
     let mut dce_kept: Option<Vec<u32>> = None;
 
     // Capture the UNOPTIMIZED wasm for the behavioral differential gate (#238).
-    // For wasm input that's the input bytes; for WAT we re-encode the freshly
-    // parsed (pre-optimization) module so original and optimized are both wasm.
     let original_wasm: Option<Vec<u8>> = if run_differential {
-        Some(if is_wat_input {
-            loom_core::encode::encode_wasm(&module)
-                .context("Failed to encode original (from WAT) for differential gate")?
-        } else {
-            input_bytes.clone()
-        })
+        Some(input_as_wasm(&input_bytes, is_wat_input)?)
     } else {
         None
     };

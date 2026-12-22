@@ -1876,10 +1876,12 @@ pub mod parse {
 
     /// Parse a WebAssembly text (WAT) module
     pub fn parse_wat(text: &str) -> Result<Module> {
-        // Use the wat crate to convert WAT to WASM binary
-        let wasm_bytes = wat::parse_str(text).context("Failed to parse WAT")?;
-        // Then parse the binary
-        parse_wasm(&wasm_bytes)
+        parse_wasm(&wat_to_wasm(text)?)
+    }
+
+    /// WAT to WASM binary with the `wat` crate alone, without loom's IR.
+    pub fn wat_to_wasm(text: &str) -> Result<Vec<u8>> {
+        wat::parse_str(text).context("Failed to parse WAT")
     }
 
     /// A load or store offset. The IR holds 32 bits; a larger offset (64-bit
@@ -3215,8 +3217,12 @@ pub mod encode {
         // First encode to WASM binary
         let wasm_bytes = encode_wasm(module)?;
 
-        // Then use wasmprinter to convert to WAT
-        wasmprinter::print_bytes(&wasm_bytes).context("Failed to convert WASM to WAT")
+        wasm_to_wat(&wasm_bytes)
+    }
+
+    /// WASM binary to WAT with `wasmprinter` alone, without loom's IR.
+    pub fn wasm_to_wat(wasm: &[u8]) -> Result<String> {
+        wasmprinter::print_bytes(wasm).context("Failed to convert WASM to WAT")
     }
 
     /// Convert our ValueType to wasm-encoder ValType

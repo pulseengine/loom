@@ -129,3 +129,43 @@ fn verify_compares_with_the_input_when_the_output_replaces_it() {
         "{text}"
     );
 }
+
+/// Text in and text out take the same care as binary: the type a function names
+/// stays the same, also when another type has the same shape.
+#[test]
+fn text_input_and_output_keep_the_type_of_a_function() {
+    let text = "(module (type $a (sub (func (result i32)))) (type $b (func (result i32)))
+        (func (export \"f\") (type $a) i32.const 7) (func (export \"g\") (type $b) i32.const 8))";
+    let binary = wat::parse_str(text).unwrap();
+    let dir = std::env::temp_dir().join(format!("loom-text-types-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("in.wat"), text).unwrap();
+    std::fs::write(dir.join("in.wasm"), &binary).unwrap();
+    for input in ["in.wat", "in.wasm"] {
+        for wat_output in [false, true] {
+            let output = dir.join("out");
+            let mut command = Command::new(env!("CARGO_BIN_EXE_loom"));
+            command.arg("optimize").arg(dir.join(input));
+            command.arg("-o").arg(&output).arg("--verify");
+            if wat_output {
+                command.arg("--wat");
+            }
+            let run = command.output().expect("run loom");
+            assert!(
+                run.status.success(),
+                "{input}: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            let written = wat::parse_bytes(&std::fs::read(&output).unwrap())
+                .unwrap()
+                .into_owned();
+            let mut types: Vec<u32> = Vec::new();
+            for payload in wasmparser::Parser::new(0).parse_all(&written) {
+                if let wasmparser::Payload::FunctionSection(reader) = payload.unwrap() {
+                    types.extend(reader.into_iter().map(|ty| ty.unwrap()));
+                }
+            }
+            assert_eq!(types, [0, 1], "{input}, text output: {wat_output}");
+        }
+    }
+}
