@@ -440,3 +440,20 @@ fn an_empty_else_and_an_empty_data_section_pass() {
             .verified()
     );
 }
+
+#[test]
+fn an_element_segment_of_another_type_fails() {
+    let module = |ty: &str| {
+        wat::parse_str(format!(
+            "(module (elem {ty}ref (ref.null {ty})) (func (export \"f\")))"
+        ))
+        .unwrap()
+    };
+    let (func, external) = (module("func"), module("extern"));
+    assert!(check_written_module(&func, &func, None).unwrap().verified());
+    assert!(
+        !check_written_module(&external, &func, None)
+            .unwrap()
+            .verified()
+    );
+}

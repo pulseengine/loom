@@ -28,8 +28,9 @@ use wasmtime::{
 use wast::core::WastArgCore;
 use wast::{QuoteWat, WastArg, WastDirective, WastExecute, WastInvoke};
 
-/// Programs of the suite loom writes, at least.
-const MIN_WRITTEN: usize = 1500;
+/// Programs loom writes, at least: a new refusal must be a decision.
+const MIN_WRITTEN_MODULES: usize = 1521;
+const MIN_WRITTEN_COMPONENTS: usize = 1980;
 /// Outcomes compared, at least.
 const MIN_OUTCOMES: usize = 35_000;
 /// Programs loom changed, at least; without a change there is nothing to test.
@@ -608,7 +609,7 @@ fn check_file(path: &Path, wrap: Wrap, scratch: &Path) -> Tally {
     tally
 }
 
-fn check_suite(wrap: Wrap, label: &str, min_changed: usize) {
+fn check_suite(wrap: Wrap, label: &str, min_written: usize, min_changed: usize) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spec");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .expect("read tests/spec")
@@ -658,7 +659,7 @@ fn check_suite(wrap: Wrap, label: &str, min_changed: usize) {
     );
     let written = total.programs - total.refused;
     assert!(total.changed >= min_changed, "{} changed", total.changed);
-    assert!(written >= MIN_WRITTEN, "only {written} programs compared");
+    assert!(written >= min_written, "only {written} programs compared");
     assert!(
         total.outcomes >= MIN_OUTCOMES,
         "{} outcomes",
@@ -668,12 +669,22 @@ fn check_suite(wrap: Wrap, label: &str, min_changed: usize) {
 
 #[test]
 fn suite_programs_are_unchanged_as_modules() {
-    check_suite(Wrap::Module, "modules", MIN_CHANGED_MODULES);
+    check_suite(
+        Wrap::Module,
+        "modules",
+        MIN_WRITTEN_MODULES,
+        MIN_CHANGED_MODULES,
+    );
 }
 
 #[test]
 fn suite_programs_are_unchanged_inside_components() {
-    check_suite(Wrap::Component, "components", MIN_CHANGED_COMPONENTS);
+    check_suite(
+        Wrap::Component,
+        "components",
+        MIN_WRITTEN_COMPONENTS,
+        MIN_CHANGED_COMPONENTS,
+    );
 }
 
 /// The comparison sees each kind of difference, and allows new function numbers.

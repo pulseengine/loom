@@ -12145,6 +12145,11 @@ fn element_segments(bytes: &[u8]) -> Result<Vec<(String, Vec<Option<u32>>)>> {
                 format!("active {:?} {:?}", table_index, rest)
             }
         };
+        let ty = match &element.items {
+            ElementItems::Functions(_) => wasmparser::RefType::FUNCREF,
+            ElementItems::Expressions(ty, _) => *ty,
+        };
+        let kind = format!("{kind} {ty:?}");
         let mut refs = Vec::new();
         match element.items {
             ElementItems::Functions(funcs) => {
@@ -12223,7 +12228,8 @@ fn map_calls_back(
 /// original, so a wrong renumbering is caught. Each output function is then
 /// proven against its original by the exact executor. Callees are modelled by
 /// their original bodies, so by induction over the call depth this covers the
-/// module. A function whose body is unchanged after the mapping is proven by
+/// module for every call that returns or traps. It does not show that a call
+/// finishes: a function that only calls itself is accepted. A function whose body is unchanged after the mapping is proven by
 /// identity.
 #[cfg(feature = "verification")]
 pub fn check_module(original: &Module, optimized: &Module, kept: Option<&[u32]>) -> ModuleCheck {

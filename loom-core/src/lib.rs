@@ -1234,6 +1234,16 @@ pub mod parse {
                     element_section_bytes =
                         Some(bytes[crate::to_usize_range(range.clone())?].to_vec());
                 }
+                // It has to stay the first section, and the encoder writes
+                // custom sections last. `dylink` is its older name.
+                Payload::CustomSection(reader)
+                    if matches!(reader.name(), "dylink.0" | "dylink") =>
+                {
+                    return Err(anyhow!(
+                        "unsupported section: {:?} (shared library)",
+                        reader.name()
+                    ));
+                }
                 Payload::CustomSection(reader) => {
                     // Store custom section data (without the name field)
                     // The encoder will add the name field when re-encoding
@@ -1961,6 +1971,13 @@ pub mod encode {
         Instruction as EncoderInstruction, MemorySection, MemoryType, RawSection, TableType,
         TypeSection, ValType,
     };
+
+    /// Whether a custom section holds code offsets and function numbers for the
+    /// linker (`linking`, `reloc.*`). loom moves both, so the encoder never
+    /// writes such a section: a linker would patch the wrong places.
+    pub fn is_linker_section(name: &str) -> bool {
+        name == "linking" || name.starts_with("reloc.")
+    }
 
     /// Encode a constant expression: a global's start value or the address of
     /// a data segment. Written out in full; an expression this does not know is
@@ -3091,6 +3108,11 @@ pub mod encode {
             // this run. Byte-identity for the common case is preserved — inputs
             // without a `wsc.*` section are unaffected.
             if name.starts_with("wsc.") {
+                continue;
+            }
+
+            // Their offsets and function numbers are the input's.
+            if is_linker_section(name) {
                 continue;
             }
 

@@ -46,7 +46,9 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         stats_json: Option<String>,
 
-        /// Run verification after optimization
+        /// Read the written module back and compare it with the input. A
+        /// function is proven when both versions give the same results
+        /// whenever both finish; that the new version finishes is not shown.
         #[arg(long)]
         verify: bool,
 
@@ -57,7 +59,7 @@ enum Commands {
         attestation: bool,
 
         /// Select specific optimization passes (comma-separated)
-        /// Available: directize,inline,forward-carrier,narrow-div,dce-functions,precompute,constant-folding,canonicalize,peephole-synth,cse,advanced,branches,dce,merge-blocks,vacuum,simplify-locals,dead-stores,dead-locals,vacuum-final
+        /// Available: directize,inline,forward-carrier,narrow-div,dce-functions,precompute,constant-folding,canonicalize,egraph,peephole-synth,cse,advanced,branches,dce,merge-blocks,vacuum,simplify-locals,dead-stores,dead-locals,vacuum-final
         /// Example: --passes inline,constant-folding,dce
         /// Default: all passes
         #[arg(long, value_delimiter = ',')]
@@ -790,7 +792,7 @@ fn optimize_and_write(
     let input_bytes = fs::read(&input).context("Failed to read input file")?;
 
     // Check if this is a component (Phase 9)
-    if !is_wat_input && input_bytes.len() > 8 {
+    if !is_wat_input && input_bytes.len() >= 8 {
         // Check magic number for component format
         // Components have: 0x00 0x61 0x73 0x6d (magic) followed by 0x0d 0x00 0x01 0x00 (component version)
         if &input_bytes[0..4] == b"\0asm" && input_bytes[4] == 0x0d && input_bytes[5] == 0x00 {
@@ -935,6 +937,17 @@ fn optimize_and_write(
     };
     let parse_time = start_parse.elapsed();
     println!("✓ Parsed in {:?}", parse_time);
+
+    if let Some((name, _)) = module
+        .custom_sections
+        .iter()
+        .find(|(name, _)| loom_core::encode::is_linker_section(name))
+    {
+        anyhow::bail!(
+            "unsupported section: {name:?}. It holds code offsets for the linker, and loom \
+             changes them. Optimize the linked module, without --emit-relocs"
+        );
+    }
 
     // #196, #345: the same table guard as `optimize_module` and the component
     // optimizer. A table module whose type identity loom does not preserve is
@@ -1483,6 +1496,12 @@ fn optimize_and_write(
     })
 }
 
+/// Printed with a counterexample: it can be a false alarm where `directize`
+/// replaced a `call_indirect`, and looks the same as a real fault.
+const REFUTED_HINT: &str = "  Do not use this output. If the input has a `call_indirect`, this can be a false alarm.
+  To find out, run again without the `directize` pass, and use the result only if loom exits with 0:
+    --passes inline,forward-carrier,narrow-div,dce-functions,precompute,constant-folding,canonicalize,egraph,peephole-synth,cse,advanced,branches,dce,merge-blocks,vacuum,simplify-locals,dead-stores,dead-locals,vacuum-final";
+
 /// Check the written module against the input, function by function (#573).
 /// Fails unless every function in the output is proven equivalent and every
 /// module-level part maps back to the original.
@@ -1511,6 +1530,9 @@ fn run_verification(original: &[u8], written: &[u8], dce_kept: Option<&[u32]>) -
     );
     for idx in &check.refuted {
         println!("  ❌ function {idx}: counterexample found");
+    }
+    if !check.refuted.is_empty() {
+        println!("{REFUTED_HINT}");
     }
     const SHOWN: usize = 20;
     for (idx, reason) in check.unverified.iter().take(SHOWN) {

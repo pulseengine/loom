@@ -239,11 +239,18 @@ fn optimize_component_inner(
     // Component-LEVEL custom sections and their byte sizes (name → total bytes of
     // the section content). Used only for the size breakdown report.
     let mut component_custom: Vec<(String, usize)> = Vec::new();
+    // Components inside this one. They are copied byte for byte: a change
+    // inside one would also have to change its size field.
+    let mut nested: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut nested_modules = 0;
 
     for payload in parser.parse_all(component_bytes) {
         let payload = payload.context("Failed to parse component")?;
 
         match payload {
+            Payload::ComponentSection {
+                unchecked_range, ..
+            } => nested.push(crate::to_usize_range(unchecked_range)?),
             Payload::Version {
                 encoding: Encoding::Component,
                 ..
@@ -255,6 +262,11 @@ fn optimize_component_inner(
             } => {
                 // Extract the module bytes
                 let module_range = crate::to_usize_range(unchecked_range.clone())?;
+                if nested.iter().any(|r| r.contains(&module_range.start)) {
+                    nested_modules += 1;
+                    module_ranges.push(module_range);
+                    continue;
+                }
                 let module_bytes = component_bytes[module_range.clone()].to_vec();
 
                 module_ranges.push(module_range);
@@ -268,8 +280,9 @@ fn optimize_component_inner(
                 // outside every nested core-module byte range). Module-level
                 // custom sections are handled by the module re-encode path.
                 let start = crate::to_usize_offset(reader.range().start)?;
-                let inside_module = module_ranges.iter().any(|r| r.contains(&start));
-                if !inside_module {
+                let inside =
+                    |ranges: &[std::ops::Range<usize>]| ranges.iter().any(|r| r.contains(&start));
+                if !inside(&module_ranges) && !inside(&nested) {
                     component_custom.push((reader.name().to_string(), reader.data().len()));
                 }
             }
@@ -281,8 +294,13 @@ fn optimize_component_inner(
         return Err(anyhow!("Not a WebAssembly component"));
     }
 
+    if nested_modules > 0 {
+        eprintln!("⚠  {nested_modules} core module(s) inside nested components are left unchanged");
+    }
     if core_modules.is_empty() {
-        return Err(anyhow!("Component contains no core modules"));
+        return Err(anyhow!(
+            "Component contains no core modules outside nested components"
+        ));
     }
 
     // Step 2: Optimize each core module
@@ -318,8 +336,13 @@ fn optimize_component_inner(
 
     // Step 3: Reconstruct component with optimized modules, stripping the
     // component's own semantically-inert custom sections (#239 Phase A).
-    let (optimized_component, stripped_section_names) =
-        reconstruct_component(component_bytes, &core_modules, config, &module_ranges)?;
+    let (optimized_component, stripped_section_names) = reconstruct_component(
+        component_bytes,
+        &core_modules,
+        config,
+        &module_ranges,
+        &nested,
+    )?;
 
     // Step 4: Validate
     if let Err(e) =
@@ -749,6 +772,18 @@ fn optimize_core_module(
         eprintln!("  Stripped {stripped} inert custom section(s) from core module");
     }
 
+    // The encoder leaves these out; the component runs without them.
+    if module
+        .custom_sections
+        .iter()
+        .any(|(name, _)| crate::encode::is_linker_section(name))
+    {
+        eprintln!(
+            "  Left out the linker sections (linking, reloc.*): they describe the input's code. \
+             A tool that needs them has to run before loom"
+        );
+    }
+
     // Encode the optimized module
     let optimized_bytes = crate::encode::encode_wasm(&module)?;
 
@@ -795,6 +830,7 @@ fn reconstruct_component(
     modules: &[CoreModule],
     config: ComponentOptimizeConfig,
     module_ranges: &[std::ops::Range<usize>],
+    nested: &[std::ops::Range<usize>],
 ) -> Result<(Vec<u8>, Vec<String>)> {
     // Strategy: Copy the original component byte-by-byte, but replace module sections
     // with optimized versions. This ensures perfect preservation of all other sections.
@@ -823,8 +859,9 @@ fn reconstruct_component(
                 // touch the raw component bytes for those.
                 let content_start = crate::to_usize_offset(reader.range().start)?;
                 let inside_module = module_ranges.iter().any(|r| r.contains(&content_start));
-                if inside_module {
-                    // Leave module-level custom sections to the module path.
+                if inside_module || nested.iter().any(|r| r.contains(&content_start)) {
+                    // Leave module-level custom sections to the module path, and
+                    // nested components as they are.
                     continue;
                 }
                 if !is_inert_component_custom(reader.name(), config.strip_component_type) {
@@ -855,6 +892,9 @@ fn reconstruct_component(
                 // unchecked_range points to MODULE content only (starts at module magic \0asm)
                 // We need to skip the SECTION header (section_id + LEB128 size) which comes before it
                 let module_range = crate::to_usize_range(unchecked_range.clone())?;
+                if nested.iter().any(|r| r.contains(&module_range.start)) {
+                    continue;
+                }
                 let section_start = section_header_start(original_bytes, module_range.start);
 
                 // Copy everything before this module section (excluding section header)
@@ -2720,14 +2760,8 @@ mod phase_b_reachability_gc_tests {
     /// Also unanalyzable: a nested component has its own index spaces and can
     /// alias outward into ours.
     ///
-    /// NOTE (pre-existing, NOT Phase B): `reconstruct_component` cannot rebuild
-    /// a component that nests core modules inside a `ComponentSection` — it
-    /// rewrites the inner module section without updating the enclosing
-    /// component section's LEB128 size, and `optimize_component` then fails its
-    /// own post-pass validation with `Optimized component validation failed`.
-    /// That is a loud failure, not a silent one, and it is outside Phase B's
-    /// scope; this fixture is therefore only used to assert that the Phase B
-    /// MARK PHASE bails.
+    /// `reconstruct_component` copies the nested component unchanged; this
+    /// fixture asserts that the Phase B mark phase bails.
     const NESTED_COMPONENT: &str = r#"
         (component
           (core module $m

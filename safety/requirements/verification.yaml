@@ -2544,6 +2544,11 @@ artifacts:
       Custom sections are not compared. The official core test suite runs
       through the loom command, as modules and inside components, and every
       program is compared before and after, in its parts and its behaviour.
+      A component inside a component is copied byte for byte. The linker
+      sections (`linking`, `reloc.*`) hold offsets into the input's code: loom
+      never writes them and refuses a module that has them. Proven means
+      equal results whenever both versions finish; that the new one finishes
+      is not shown.
     fields:
       method: automated-test
       acceptance-criteria:
@@ -2553,7 +2558,7 @@ artifacts:
         - "Given fewer proven functions than the output holds, the check is not verified"
         - "Given a program of the core test suite, loom refuses it or writes one with the same parts and the same outcome for every command; only function numbers, the number of an identical type and NaN bits may differ"
       steps:
-        - run: cargo test --release -p loom-core --test parser_refuses_unsupported --test module_check --test data_address_preserved
+        - run: cargo test --release -p loom-core --test parser_refuses_unsupported --test module_check --test data_address_preserved --test nested_component_unchanged
         - run: cargo test --release -p loom-cli --test optimize_verify --test spec_suite --test element_guard
     status: draft
     release: v1.8.0

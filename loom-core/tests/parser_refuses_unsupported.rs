@@ -61,3 +61,15 @@ fn exception_tags() {
         refused(tag, &format!("(module {tag} {func})"), &control);
     }
 }
+
+#[test]
+fn a_shared_library() {
+    let module = |section: &str| format!("(module {section} (func (export \"run\")))");
+    for name in ["dylink.0", "dylink"] {
+        refused(
+            name,
+            &module(&format!("(@custom \"{name}\" (before first) \"\")")),
+            &module("(@custom \"other\" (before first) \"\")"),
+        );
+    }
+}

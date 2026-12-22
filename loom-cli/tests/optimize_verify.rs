@@ -169,3 +169,48 @@ fn text_input_and_output_keep_the_type_of_a_function() {
         }
     }
 }
+
+#[test]
+fn an_empty_component_is_a_component() {
+    let (ok, _, written) = optimize("empty-component", b"\0asm\x0d\0\x01\0", &["--verify"]);
+    assert!(!ok && !written);
+}
+
+/// The pass list loom prints with a counterexample turns the known false alarm
+/// into a proof, so it has to stay a list loom accepts.
+#[test]
+fn the_hint_printed_with_a_counterexample_works() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../loom-core/tests/fixtures/table-dispatch.wasm");
+    let input = std::fs::read(fixture).unwrap();
+    let (ok, text, _) = optimize("false-alarm", &input, &["--verify", "--allow-growth"]);
+    assert!(!ok && text.contains("counterexample found"), "{text}");
+    let passes = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("--passes "))
+        .expect("the hint names the passes");
+    let (ok, text, written) = optimize(
+        "false-alarm-again",
+        &input,
+        &["--verify", "--allow-growth", "--passes", passes],
+    );
+    assert!(ok && written, "{text}");
+}
+
+#[test]
+fn an_object_file_is_refused() {
+    let module = |section: &str| {
+        wat::parse_str(format!(
+            "(module {section} (func (export \"run\") (result i32) i32.const 7))"
+        ))
+        .unwrap()
+    };
+    let (ok, _, _) = optimize("custom", &module("(@custom \"other\" \"\")"), &[]);
+    assert!(ok, "control");
+    for name in ["linking", "reloc.CODE"] {
+        let wasm = module(&format!("(@custom \"{name}\" \"\")"));
+        let (ok, text, written) = optimize("object", &wasm, &[]);
+        assert!(!ok && !written, "{name}: {text}");
+        assert!(text.contains("unsupported section"), "{name}: {text}");
+    }
+}
