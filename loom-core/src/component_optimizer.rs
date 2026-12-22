@@ -422,8 +422,8 @@ enum CoreModuleOutcome {
 
 /// Reason recorded for a module skipped under #196, by the component optimizer
 /// and by the CLI's core-module path (#345).
-pub const SKIP_REASON_FUNCREF_ELEMENTS: &str =
-    "function-referencing element table with GC type identity loom does not preserve (#196)";
+pub const SKIP_REASON_TYPE_IDENTITY: &str =
+    "module with GC type identity loom does not preserve (#196)";
 
 /// Is `name` the `component-type` metadata section?
 ///

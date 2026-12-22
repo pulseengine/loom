@@ -494,7 +494,8 @@ artifacts:
       release artifact and stays as a non-default cargo feature that a
       scheduled CI workflow (nightly and workflow_dispatch) builds to run
       both engines over the corpus, failing on any disagreement. The
-      migration is the main track for v1.8.0: measure the cost of reverting
+      migration is the main track for v1.9.0, after the correctness fixes of
+      v1.8.0 (owner, 2026-12-22): measure the cost of reverting
       deferrals (TEST-O3-ORDEAL-BASELINE-GATE), build ordeal terms directly
       instead of reflecting a Z3 AST (TEST-313-NATIVE-ENCODER), flip the
       decision path (TEST-O3-ORDEAL-DEFAULT), close the defer reasons largest

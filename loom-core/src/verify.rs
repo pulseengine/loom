@@ -44,7 +44,7 @@ const ENABLE_FPA_VERIFICATION: bool = true;
 use crate::Module;
 #[cfg(feature = "verification")]
 use crate::{BlockType, Function, FunctionSignature, ImportKind, Instruction, Module};
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 
 /// Signature context for verification - stores function and type signatures
 /// for proper Call/CallIndirect stack effect modeling.
@@ -11858,6 +11858,9 @@ pub fn verify_optimization(_original: &Module, _optimized: &Module) -> Result<bo
 /// pass; anything not proven is a failure, never a skip.
 #[derive(Debug, Default, Clone)]
 pub struct ModuleCheck {
+    /// Functions in the output. Set even when the comparison stops early, so
+    /// a caller can tell how many were never looked at.
+    pub output_functions: usize,
     /// Functions of the output proven equivalent to their original.
     pub proven: usize,
     /// Functions of the original that function DCE removed.
@@ -11876,12 +11879,243 @@ impl ModuleCheck {
     /// True only when every output function is proven and nothing at module
     /// level was left uncompared.
     pub fn verified(&self) -> bool {
-        self.refuted.is_empty() && self.unverified.is_empty()
+        self.refuted.is_empty()
+            && self.unverified.is_empty()
+            && self.proven == self.output_functions
     }
 
     fn not_verified(&mut self, idx: u32, reason: impl Into<String>) {
         self.unverified.push((idx, reason.into()));
     }
+}
+
+/// Check the module as written against the input, both as wasm bytes.
+///
+/// Unlike [`check_module`] on loom's in-memory modules this covers the binary
+/// encoder: `written` is parsed again, and the parts copied rather than
+/// optimized (constant data, globals with their start values) must be
+/// byte-identical sections. Loom's parser is not trusted either: what it drops
+/// from both files alike would compare equal. So the declarations are compared
+/// as wasmparser reads them, and each file's functions must survive loom's
+/// parse and encode without losing or changing an instruction.
+pub fn check_written_module(
+    original: &[u8],
+    written: &[u8],
+    kept: Option<&[u32]>,
+) -> Result<ModuleCheck> {
+    let mut check = check_module(
+        &crate::parse::parse_wasm(original).context("parsing the input for verification")?,
+        &crate::parse::parse_wasm(written).context("parsing the written module")?,
+        kept,
+    );
+    let (before, after) = (copied_sections(original)?, copied_sections(written)?);
+    if before.data != after.data {
+        check.not_verified(MODULE_LEVEL, "the constant data changed");
+    }
+    if before.globals != after.globals {
+        check.not_verified(MODULE_LEVEL, "the globals or their start values changed");
+    }
+    if before.declarations != after.declarations {
+        check.not_verified(
+            MODULE_LEVEL,
+            "the types, imports, tables, memories, tags or exports changed",
+        );
+    }
+    if !same_function_types(original, written, kept)? {
+        check.not_verified(MODULE_LEVEL, "a function is declared with another type");
+    }
+    for (name, wasm) in [("input", original), ("written module", written)] {
+        let again = crate::encode::encode_wasm(&crate::parse::parse_wasm(wasm)?)?;
+        if function_bodies(wasm)? != function_bodies(&again)? {
+            check.not_verified(
+                MODULE_LEVEL,
+                format!("loom's parser does not represent the code of the {name} exactly"),
+            );
+        }
+    }
+    Ok(check)
+}
+
+/// Is every written function declared with the type of its original?
+///
+/// Two type indices name the same type when they are equal, or when both types
+/// stand alone (own rec group, final, no supertype) and are written the same.
+/// The type sections are equal; [`check_written_module`] compares them.
+fn same_function_types(original: &[u8], written: &[u8], kept: Option<&[u32]>) -> Result<bool> {
+    let read = |wasm: &[u8]| -> Result<(Vec<Option<String>>, Vec<u32>)> {
+        let (mut types, mut functions) = (Vec::new(), Vec::new());
+        for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+            match payload? {
+                wasmparser::Payload::TypeSection(r) => {
+                    for group in r {
+                        let group: Vec<_> = group?.into_types().collect();
+                        let alone = group.len() == 1;
+                        types.extend(group.iter().map(|t| {
+                            (alone && t.is_final && t.supertype_idxs.is_empty())
+                                .then(|| format!("{:?}", t.composite_type))
+                        }));
+                    }
+                }
+                wasmparser::Payload::FunctionSection(r) => {
+                    for index in r {
+                        functions.push(index?);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok((types, functions))
+    };
+    let ((types, before), (_, after)) = (read(original)?, read(written)?);
+    Ok(after.iter().enumerate().all(|(i, new)| {
+        let from = kept.map_or(Some(i), |k| k.get(i).map(|&k| k as usize));
+        let Some(old) = from.and_then(|i| before.get(i)) else {
+            return false;
+        };
+        let alone = |t: &u32| types.get(*t as usize).cloned().flatten();
+        new == old || (alone(new).is_some() && alone(new) == alone(old))
+    }))
+}
+
+/// Locals (run lengths expanded away) and operators of every function, as
+/// wasmparser reads them.
+#[allow(clippy::type_complexity)]
+fn function_bodies(wasm: &[u8]) -> Result<Vec<(Vec<(u64, String)>, Vec<String>)>> {
+    let mut out = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let wasmparser::Payload::CodeSectionEntry(body) = payload? {
+            let mut locals: Vec<(u64, String)> = Vec::new();
+            for local in body.get_locals_reader()? {
+                let (count, ty) = local?;
+                let ty = format!("{ty:?}");
+                match locals.last_mut() {
+                    _ if count == 0 => {}
+                    Some((n, last)) if *last == ty => *n += u64::from(count),
+                    _ => locals.push((u64::from(count), ty)),
+                }
+            }
+            let mut ops: Vec<String> = Vec::new();
+            for op in body.get_operators_reader()? {
+                let op = op?;
+                // An empty `else` is the same as none.
+                if matches!(op, wasmparser::Operator::End)
+                    && ops.last().is_some_and(|last| last == "Else")
+                {
+                    ops.pop();
+                }
+                ops.push(format!("{op:?}"));
+            }
+            out.push((locals, ops));
+        }
+    }
+    Ok(out)
+}
+
+/// The parts of a module loom does not optimize; an absent section is `None`.
+#[derive(Default)]
+struct CopiedSections<'a> {
+    /// Per segment its memory and address (`None` if passive) and its bytes.
+    data: Vec<(Option<(u32, Vec<String>)>, &'a [u8])>,
+    globals: Option<&'a [u8]>,
+    /// Types, imports, tables, memories, tags and exports in order, as wasmparser reads
+    /// them: loom re-encodes these, so their bytes may differ.
+    declarations: Vec<String>,
+}
+
+fn copied_sections(wasm: &[u8]) -> Result<CopiedSections<'_>> {
+    let mut out = CopiedSections::default();
+    let bytes = |r: std::ops::Range<u64>| -> Result<&[u8]> {
+        let range = usize::try_from(r.start)?..usize::try_from(r.end)?;
+        wasm.get(range).context("section outside the module")
+    };
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload? {
+            wasmparser::Payload::DataSection(r) => {
+                for segment in r {
+                    let segment = segment?;
+                    let place = match segment.kind {
+                        wasmparser::DataKind::Passive => None,
+                        wasmparser::DataKind::Active {
+                            memory_index,
+                            offset_expr,
+                        } => {
+                            let address = offset_expr
+                                .get_operators_reader()
+                                .into_iter()
+                                .map(|op| Ok(format!("{:?}", op?)))
+                                .collect::<Result<_>>()?;
+                            Some((memory_index, address))
+                        }
+                    };
+                    out.data.push((place, segment.data));
+                }
+            }
+            wasmparser::Payload::GlobalSection(r) => out.globals = Some(bytes(r.range())?),
+            wasmparser::Payload::TypeSection(r) => {
+                for group in r {
+                    for ty in group?.into_types() {
+                        out.declarations.push(format!("type {ty:?}"));
+                    }
+                }
+            }
+            wasmparser::Payload::ImportSection(r) => {
+                for import in r {
+                    out.declarations.push(match import? {
+                        wasmparser::Imports::Single(_, i) => format!("import {i:?}"),
+                        other => anyhow::bail!("compact imports are not compared: {other:?}"),
+                    });
+                }
+            }
+            wasmparser::Payload::TableSection(r) => {
+                for table in r {
+                    let table = table?;
+                    let init = match table.init {
+                        wasmparser::TableInit::RefNull => None,
+                        wasmparser::TableInit::Expr(e) => {
+                            let mut b = e.get_binary_reader();
+                            Some(b.read_bytes(b.bytes_remaining())?)
+                        }
+                    };
+                    out.declarations
+                        .push(format!("table {:?} {init:?}", table.ty));
+                }
+            }
+            wasmparser::Payload::MemorySection(r) => {
+                for memory in r {
+                    out.declarations.push(format!("memory {:?}", memory?));
+                }
+            }
+            wasmparser::Payload::TagSection(r) => {
+                for tag in r {
+                    out.declarations.push(format!("tag {:?}", tag?));
+                }
+            }
+            wasmparser::Payload::ExportSection(r) => {
+                for export in r {
+                    let e = export?;
+                    // Function indices move when functions are removed;
+                    // `check_module` maps them back.
+                    let index = (e.kind != wasmparser::ExternalKind::Func).then_some(e.index);
+                    out.declarations
+                        .push(format!("export {:?} {:?} {index:?}", e.name, e.kind));
+                }
+            }
+            // Compared by `check_module` or by `function_bodies`.
+            wasmparser::Payload::FunctionSection(_)
+            | wasmparser::Payload::StartSection { .. }
+            | wasmparser::Payload::ElementSection(_)
+            | wasmparser::Payload::CodeSectionStart { .. }
+            | wasmparser::Payload::CodeSectionEntry(_)
+            // No meaning when the module runs.
+            | wasmparser::Payload::DataCountSection { .. }
+            | wasmparser::Payload::CustomSection(_)
+            | wasmparser::Payload::Version { .. }
+            | wasmparser::Payload::End(_) => {}
+            // A section this check does not know is a failure, not a pass.
+            other => anyhow::bail!("section not compared: {other:?}"),
+        }
+    }
+    Ok(out)
 }
 
 /// The function references of each element segment, in order, plus the
@@ -11990,7 +12224,10 @@ fn map_calls_back(
 /// identity.
 #[cfg(feature = "verification")]
 pub fn check_module(original: &Module, optimized: &Module, kept: Option<&[u32]>) -> ModuleCheck {
-    let mut out = ModuleCheck::default();
+    let mut out = ModuleCheck {
+        output_functions: optimized.functions.len(),
+        ..ModuleCheck::default()
+    };
     let n_orig = original.functions.len();
     let n_opt = optimized.functions.len();
     let identity: Vec<u32>;
@@ -12145,8 +12382,11 @@ pub fn check_module(original: &Module, optimized: &Module, kept: Option<&[u32]>)
 /// Without the `verification` feature nothing can be proven, so the check
 /// fails (#573).
 #[cfg(not(feature = "verification"))]
-pub fn check_module(_original: &Module, _optimized: &Module, _kept: Option<&[u32]>) -> ModuleCheck {
-    let mut out = ModuleCheck::default();
+pub fn check_module(_original: &Module, optimized: &Module, _kept: Option<&[u32]>) -> ModuleCheck {
+    let mut out = ModuleCheck {
+        output_functions: optimized.functions.len(),
+        ..ModuleCheck::default()
+    };
     out.not_verified(MODULE_LEVEL, "built without the verification feature");
     out
 }

@@ -1255,7 +1255,7 @@ artifacts:
         - "Given a memory obligation, it is routed to and DECIDED by the new engine (not deferred to the incumbent)"
         - "Given LOOM_VERIFY_BACKEND=both, memory obligations show no divergence"
     status: draft
-    release: v1.8.0
+    release: v1.9.0
     tags: [v150, verification, solver-migration, memory]
     links:
       - type: verifies
@@ -1333,7 +1333,7 @@ artifacts:
         - "Given the dependabot config, the per-pin cranelift-isle ignore entries are removed (superseded by the committed lockfile)"
         - "Given a re-run of the org-wide consumer search, the fork has no consumer outside this repository before it is archived"
     status: draft
-    release: v1.8.0
+    release: v1.9.0
     tags: [v150, verification, solver-migration, release-engineering]
     links:
       - type: verifies
@@ -2243,7 +2243,7 @@ artifacts:
         - "Given the corpus, the certificate share, defer reasons and term-size distribution are published"
         - "Given the published numbers, the attempts lost by reverting deferrals are listed per defer reason before TEST-O3-ORDEAL-DEFAULT lands"
     status: draft
-    release: v1.8.0
+    release: v1.9.0
     tags: [north-star-o3, verification, ordeal]
     links:
       - type: verifies
@@ -2264,7 +2264,7 @@ artifacts:
         - "Given the corpus, the number of obligations ordeal decides with a certificate rises above the gate baseline"
         - "Given the change, the validator trust ledger lists reflection and opaque leaves"
     status: draft
-    release: v1.8.0
+    release: v1.9.0
     tags: [north-star-o3, verification, ordeal]
     links:
       - type: verifies
@@ -2287,7 +2287,7 @@ artifacts:
         - "Given a test-only ordeal stub answering Unsat on a known inequivalent pair, the both job fails with the disagreement message"
         - "Given a corrupted certificate step the refutation needs, the verdict falls back to not proven"
     status: draft
-    release: v1.8.0
+    release: v1.9.0
     tags: [north-star-o3, verification, ordeal]
     links:
       - type: verifies
@@ -2312,7 +2312,7 @@ artifacts:
         - "Given the cross-check build, the native encoder and the reflected Z3 encoding agree on every corpus obligation"
         - "Given a planted encoder change that drops a store, the cross-check job fails"
     status: draft
-    release: v1.8.0
+    release: v1.9.0
     tags: [verification, solver-migration, ordeal]
     links:
       - type: verifies
@@ -2528,3 +2528,132 @@ artifacts:
         target: REQ-10
       - type: verifies
         target: REQ-5
+
+  - id: TEST-VERIFY-WRITTEN-FILE
+    type: feature
+    title: loom refuses modules with features it does not support, and --verify checks the written file against the input
+    description: >
+      The parser returns an error for a module part its IR has no
+      representation for. `loom optimize --verify` reads the output back from
+      disk and compares it with the input: types, imports, tables, memories,
+      tags and exports as wasmparser reads them, constant data and globals
+      byte for byte, function bodies by the exact check. A section the check
+      does not know is a failure. Each file's code must also survive loom's
+      own parse and encode without losing an instruction or a local. Every
+      function must keep its type. Constant expressions are written in full.
+      Custom sections are not compared. The official core test suite runs
+      through the loom command, as modules and inside components, and every
+      program is compared before and after, in its parts and its behaviour.
+    fields:
+      method: automated-test
+      acceptance-criteria:
+        - "Given a module with an unsupported part, parsing fails; given the same module without it, parsing succeeds"
+        - "Given an output whose declarations, constant data or global start values differ from the input, the check is not verified"
+        - "Given a component or --islands above 1, --verify exits non-zero and writes nothing"
+        - "Given fewer proven functions than the output holds, the check is not verified"
+        - "Given a program of the core test suite, loom refuses it or writes one with the same parts and the same outcome for every command; only function numbers, the number of an identical type and NaN bits may differ"
+      steps:
+        - run: cargo test --release -p loom-core --test parser_refuses_unsupported --test module_check --test data_address_preserved
+        - run: cargo test --release -p loom-cli --test optimize_verify --test spec_suite --test element_guard
+    status: draft
+    release: v1.8.0
+    tags: [verification]
+    links:
+      - type: verifies
+        target: REQ-3
+      - type: verifies
+        target: REQ-5
+
+  - id: TEST-588-596-PASSES-CORRECT
+    type: feature
+    title: "the eight passes behind #588 to #592 and #594 to #596 produce a correct change instead of one the validator reverts"
+    description: >
+      PLANNED. The per-function proof reverts the wrong changes these
+      passes make, so the output is right, but the optimization is lost
+      and correctness rests on the validator alone. Each pass is fixed, or
+      the faulty rewrite is removed.
+    fields:
+      acceptance-criteria:
+        - "Given each issue's example, the pass's result behaves like the input under wasmtime without the validator reverting it"
+        - "Given the unfixed pass, the test fails"
+    status: draft
+    release: v1.9.0
+    tags: [verification, optimization]
+    links:
+      - type: verifies
+        target: REQ-5
+
+  - id: TEST-VERIFY-DIRECTIZE-INLINE
+    type: feature
+    title: "--verify proves a function in which an indirect call was made direct and then inlined"
+    description: >
+      PLANNED. The module check reports a counterexample for directize
+      followed by inline of the same call, although result, memory and
+      globals are equal (11 cases, 2026-12-19). It fails closed; the alarm
+      is false.
+    fields:
+      acceptance-criteria:
+        - "Given an indirect call that directize and inline both change, --verify exits 0"
+        - "Given a planted wrong callee in the same shape, --verify refutes the function"
+    status: draft
+    release: v1.9.0
+    tags: [verification]
+    links:
+      - type: verifies
+        target: REQ-5
+
+  - id: TEST-613-CUSTOM-SECTIONS
+    type: feature
+    title: "every custom section is kept, rewritten or dropped by a named rule, and the output says which (#613)"
+    description: >
+      PLANNED. loom copies most custom sections unchanged and leaves out a
+      few without saying so. meld's component-provenance section maps
+      function indices and code offsets, which loom changes, so an
+      unchanged copy points at the wrong places.
+    fields:
+      acceptance-criteria:
+        - "Given a module fused by meld, the output holds no component-provenance entry that points outside the function it names"
+        - "Given a dropped section, loom names it in its output"
+        - "Given a section without a rule, the test fails"
+    status: draft
+    release: v1.9.0
+    tags: [traceability]
+    links:
+      - type: verifies
+        target: REQ-3
+
+  - id: TEST-SIZE-GATE-REPORT
+    type: feature
+    title: "loom says when a proven change is discarded because the output would be larger"
+    description: >
+      PLANNED. Without --allow-growth, inlining that makes the output
+      larger is discarded. --stats-json does not show it in every case:
+      for one 1440-byte module it reports written "optimized" and 1440
+      bytes, although the inlined version had 1532.
+    fields:
+      acceptance-criteria:
+        - "Given an inlining that is discarded for size, the output and --stats-json both say so"
+        - "Given --allow-growth, the same inlining is kept and no such line is printed"
+    status: draft
+    release: v1.9.0
+    tags: [cli]
+    links:
+      - type: verifies
+        target: REQ-3
+
+  - id: TEST-CI-JOB-TIMEOUTS
+    type: feature
+    title: "every CI job has a time limit"
+    description: >
+      PLANNED. 28 jobs have no timeout-minutes, so a stalled job runs
+      until GitHub's six-hour limit. Limits are about twice the slowest
+      successful run of the last 30 days.
+    fields:
+      acceptance-criteria:
+        - "Given the workflow files, every job that runs steps sets timeout-minutes"
+    status: draft
+    release: v1.9.0
+    tags: [ci]
+    links:
+      - type: verifies
+        target: REQ-3

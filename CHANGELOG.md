@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- loom refuses modules with features it does not support, with an error that names the feature.
+- `loom optimize --verify` reads the written file back from disk and compares it with the input, including declarations, constant data and global start values. It prints how many of the output's functions were checked, and exits non-zero unless all of them were. With a component as input or `--islands` above 1 it stops with an error and writes nothing.
 - 64-bit `div_u`/`rem_u` with both operands zero-extended from 32 bits are validated through `div_u_narrowing`/`rem_u_narrowing`, proven in Rocq (`proofs/simplify/NarrowDivision.v`, #605), instead of a solver query per divisor.
 
 ## [1.7.0] - 2026-12-11

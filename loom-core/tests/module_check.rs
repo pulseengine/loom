@@ -11,7 +11,7 @@
 use loom_core::{
     fused_optimizer::eliminate_dead_functions_kept,
     parse,
-    verify::{MODULE_LEVEL, check_module},
+    verify::{MODULE_LEVEL, check_module, check_written_module},
 };
 
 /// Seven functions. Function 5 returns two values, which the exact executor
@@ -258,4 +258,185 @@ fn a_changed_signature_is_refuted() {
     changed.functions[1].instructions = vec![];
     let check = check_module(&original, &changed, None);
     assert_eq!(check.refuted, vec![1], "{check:?}");
+}
+
+const WITH_DATA: &str = r#"
+(module
+  (memory (export "m") 1)
+  (global (export "g") (mut i32) (i32.const 5))
+  (data (i32.const 8) "abcd")
+  (func (export "f") (result i32) i32.const 8 i32.load))
+"#;
+
+/// `WITH_DATA` with one text replaced, as wasm bytes.
+fn with_data(from: &str, to: &str) -> Vec<u8> {
+    assert!(WITH_DATA.contains(from));
+    wat::parse_str(WITH_DATA.replace(from, to)).unwrap()
+}
+
+#[test]
+fn a_written_module_equal_to_its_input_is_verified() {
+    let original = with_data("abcd", "abcd");
+    let check = check_written_module(&original, &original, None).unwrap();
+    assert!(check.verified(), "{check:?}");
+    assert_eq!((check.proven, check.output_functions), (1, 1));
+}
+
+#[test]
+fn changed_constant_data_is_caught() {
+    let original = with_data("abcd", "abcd");
+    for written in [
+        with_data("abcd", "abce"),
+        with_data("i32.const 8) \"", "i32.const 9) \""),
+    ] {
+        let check = check_written_module(&original, &written, None).unwrap();
+        module_level_failure(&check, "constant data");
+    }
+}
+
+#[test]
+fn a_changed_global_start_value_is_caught_without_removed_functions() {
+    let original = with_data("abcd", "abcd");
+    let written = with_data("(i32.const 5)", "(i32.const 6)");
+    let check = check_written_module(&original, &written, None).unwrap();
+    assert_eq!(check.removed, 0);
+    module_level_failure(&check, "start values");
+}
+
+#[test]
+fn a_count_below_the_output_is_not_verified() {
+    let original = parse::parse_wat(WITH_DEAD).unwrap();
+    let mut check = check_module(&original, &original.clone(), None);
+    assert!(check.verified(), "{check:?}");
+    check.proven -= 1;
+    assert!(!check.verified());
+}
+
+/// Changes loom's own parser cannot represent or refuses: the check compares
+/// these parts as wasmparser reads them.
+#[test]
+fn a_changed_declaration_fails() {
+    let module = |decl: &str| {
+        wat::parse_str(format!(
+            "(module {decl} (func (export \"f\") (result i32) i32.const 1))"
+        ))
+        .unwrap()
+    };
+    for (before, after) in [
+        ("(memory 1)", "(memory 2)"),
+        ("(memory 1 3)", "(memory 1 4)"),
+        ("(table 1 funcref)", "(table 2 funcref)"),
+        ("(table 1 funcref)", "(table 1 externref)"),
+        (
+            "(import \"m\" \"g\" (global i32))",
+            "(import \"m\" \"h\" (global i32))",
+        ),
+    ] {
+        let (a, b) = (module(before), module(after));
+        assert!(check_written_module(&a, &a, None).unwrap().verified());
+        let check = check_written_module(&a, &b, None).unwrap();
+        assert!(!check.verified(), "{before} -> {after}: {check:?}");
+        assert!(
+            check
+                .unverified
+                .iter()
+                .any(|(_, why)| why.contains("types, imports, tables, memories, tags or exports")),
+            "{before} -> {after}: {check:?}"
+        );
+    }
+}
+
+/// An exported function declared with a related type of the same shape: another
+/// module importing it checks which type it is.
+#[test]
+fn a_function_with_another_type_fails() {
+    let module = |f: &str| {
+        wat::parse_str(format!(
+            "(module (type $a (sub (func))) (type $b (func)) (type $c (func))
+               (func (export \"f\") (type {f})))"
+        ))
+        .unwrap()
+    };
+    let (a, b, c) = (module("$a"), module("$b"), module("$c"));
+    assert!(!check_written_module(&a, &b, None).unwrap().verified());
+    // $b and $c are two numbers for one type.
+    let check = check_written_module(&b, &c, None).unwrap();
+    assert!(
+        !check
+            .unverified
+            .iter()
+            .any(|(_, why)| why.contains("another type")),
+        "{check:?}"
+    );
+}
+
+/// Data at another address is not the same data.
+#[test]
+fn a_moved_data_segment_fails() {
+    let module = |address: &str| {
+        wat::parse_str(format!(
+            "(module (global $b i32 (i32.const 16)) (memory 1) (data (offset {address}) \"*\"))"
+        ))
+        .unwrap()
+    };
+    let (kept, moved) = (module("global.get $b"), module("i32.const 0"));
+    assert!(check_written_module(&kept, &kept, None).unwrap().verified());
+    assert!(
+        !check_written_module(&kept, &moved, None)
+            .unwrap()
+            .verified()
+    );
+}
+
+/// An empty `else` and a data section without segments mean nothing, and loom
+/// does not write them.
+#[test]
+fn an_empty_else_and_an_empty_data_section_pass() {
+    let module = |body: &str| {
+        wat::parse_str(format!(
+            "(module (global $g (mut i32) (i32.const 0)) (func (export \"f\") (param i32)
+               local.get 0 if i32.const 1 global.set $g {body} end))"
+        ))
+        .unwrap()
+    };
+    let (none, empty) = (module(""), module("else"));
+    assert_ne!(none, empty);
+    assert!(
+        check_written_module(&empty, &none, None)
+            .unwrap()
+            .verified()
+    );
+    let full = module("else i32.const 2 global.set $g");
+    assert!(!check_written_module(&full, &none, None).unwrap().verified());
+
+    // The same address and size, written in more bytes than needed.
+    let data = |segment: &[u8]| {
+        let mut wasm = wat::parse_str("(module (memory 1))").unwrap();
+        wasm.extend([11, segment.len() as u8 + 1, 1]);
+        wasm.extend(segment);
+        wasmparser::validate(&wasm).unwrap();
+        wasm
+    };
+    let short = data(&[0, 0x41, 7, 0x0b, 1, 42]);
+    let long = data(&[2, 0, 0x41, 0x87, 0, 0x0b, 0x81, 0, 42]);
+    assert!(
+        check_written_module(&long, &short, None)
+            .unwrap()
+            .verified()
+    );
+    let other_byte = data(&[0, 0x41, 7, 0x0b, 1, 43]);
+    assert!(
+        !check_written_module(&long, &other_byte, None)
+            .unwrap()
+            .verified()
+    );
+
+    let mut no_segments = none.clone();
+    no_segments.extend([11, 1, 0]);
+    wasmparser::validate(&no_segments).unwrap();
+    assert!(
+        check_written_module(&no_segments, &none, None)
+            .unwrap()
+            .verified()
+    );
 }
