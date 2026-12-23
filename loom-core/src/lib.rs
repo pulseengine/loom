@@ -953,7 +953,7 @@ pub mod parse {
 
     use super::{
         BlockType, Export, ExportKind, Function, FunctionSignature, Import, ImportKind,
-        Instruction, Memory, Module, Table, ValueType,
+        Instruction, Memory, Module, ValueType,
     };
     use anyhow::{Context, Result, anyhow};
     use wasmparser::{Operator, Parser, Payload, ValType, Validator, WasmFeatures};
@@ -1047,18 +1047,15 @@ pub mod parse {
                                 mutable: global_type.mutable,
                             },
                             wasmparser::TypeRef::Table(table_type) => {
-                                let element_type = match table_type.element_type {
-                                    wasmparser::RefType::FUNCREF => super::RefType::FuncRef,
-                                    wasmparser::RefType::EXTERNREF => super::RefType::ExternRef,
-                                    _ => super::RefType::FuncRef,
-                                };
-                                ImportKind::Table(Table {
-                                    element_type,
-                                    min: table_type.initial as u32,
-                                    max: table_type.maximum.map(|m| m as u32),
-                                })
+                                ImportKind::Table(convert_table_type(&table_type)?)
                             }
-                            _ => continue, // Skip unsupported import kinds
+                            other => {
+                                return Err(anyhow!(
+                                    "unsupported import {}.{}: {other:?}",
+                                    import.module,
+                                    import.name
+                                ));
+                            }
                         };
                         imports.push(Import {
                             module: import.module.to_string(),
@@ -1089,16 +1086,13 @@ pub mod parse {
                     // Phase 23: Capture table declarations for Component Model support
                     for table in reader.clone() {
                         let table = table?;
-                        let element_type = match table.ty.element_type {
-                            wasmparser::RefType::FUNCREF => super::RefType::FuncRef,
-                            wasmparser::RefType::EXTERNREF => super::RefType::ExternRef,
-                            _ => super::RefType::FuncRef, // Default to funcref for other types
-                        };
-                        tables.push(super::Table {
-                            element_type,
-                            min: table.ty.initial as u32,
-                            max: table.ty.maximum.map(|m| m as u32),
-                        });
+                        if !matches!(table.init, wasmparser::TableInit::RefNull) {
+                            return Err(anyhow!(
+                                "unsupported table: it has a start value, which loom's \
+                                 IR does not represent"
+                            ));
+                        }
+                        tables.push(convert_table_type(&table.ty)?);
                     }
                 }
                 Payload::GlobalSection(reader) => {
@@ -1187,7 +1181,12 @@ pub mod parse {
                             wasmparser::ExternalKind::Memory => ExportKind::Memory(export.index),
                             wasmparser::ExternalKind::Global => ExportKind::Global(export.index),
                             wasmparser::ExternalKind::Table => ExportKind::Table(export.index),
-                            _ => continue, // Skip unsupported export kinds
+                            other => {
+                                return Err(anyhow!(
+                                    "unsupported export {}: {other:?}",
+                                    export.name
+                                ));
+                            }
                         };
                         exports.push(Export {
                             name: export.name.to_string(),
@@ -1235,13 +1234,38 @@ pub mod parse {
                     element_section_bytes =
                         Some(bytes[crate::to_usize_range(range.clone())?].to_vec());
                 }
+                // It has to stay the first section, and the encoder writes
+                // custom sections last. `dylink` is its older name.
+                Payload::CustomSection(reader)
+                    if matches!(reader.name(), "dylink.0" | "dylink") =>
+                {
+                    return Err(anyhow!(
+                        "unsupported section: {:?} (shared library)",
+                        reader.name()
+                    ));
+                }
                 Payload::CustomSection(reader) => {
                     // Store custom section data (without the name field)
                     // The encoder will add the name field when re-encoding
                     custom_sections.push((reader.name().to_string(), reader.data().to_vec()));
                 }
-                _ => {
-                    // Ignore other payloads (e.g., End, Version, etc.)
+                // Its custom sections would end up in an empty module.
+                Payload::Version {
+                    encoding: wasmparser::Encoding::Component,
+                    ..
+                } => {
+                    return Err(anyhow!(
+                        "unsupported: a component where a module is expected"
+                    ));
+                }
+                // Nothing to keep: the encoder writes its own.
+                Payload::Version { .. }
+                | Payload::DataCountSection { .. }
+                | Payload::CodeSectionStart { .. }
+                | Payload::End(_) => {}
+                // Skipping a section would drop it from the output.
+                other => {
+                    return Err(anyhow!("unsupported section: {other:?}"));
                 }
             }
 
@@ -1509,28 +1533,28 @@ pub mod parse {
                 }
                 Operator::I32Load { memarg } => {
                     instructions.push(Instruction::I32Load {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I32Store { memarg } => {
                     instructions.push(Instruction::I32Store {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Load { memarg } => {
                     instructions.push(Instruction::I64Load {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Store { memarg } => {
                     instructions.push(Instruction::I64Store {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
@@ -1721,28 +1745,28 @@ pub mod parse {
                 // Float loads/stores
                 Operator::F32Load { memarg } => {
                     instructions.push(Instruction::F32Load {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::F32Store { memarg } => {
                     instructions.push(Instruction::F32Store {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::F64Load { memarg } => {
                     instructions.push(Instruction::F64Load {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::F64Store { memarg } => {
                     instructions.push(Instruction::F64Store {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
@@ -1750,105 +1774,105 @@ pub mod parse {
                 // Additional load/store variants
                 Operator::I32Load8S { memarg } => {
                     instructions.push(Instruction::I32Load8S {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I32Load8U { memarg } => {
                     instructions.push(Instruction::I32Load8U {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I32Load16S { memarg } => {
                     instructions.push(Instruction::I32Load16S {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I32Load16U { memarg } => {
                     instructions.push(Instruction::I32Load16U {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Load8S { memarg } => {
                     instructions.push(Instruction::I64Load8S {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Load8U { memarg } => {
                     instructions.push(Instruction::I64Load8U {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Load16S { memarg } => {
                     instructions.push(Instruction::I64Load16S {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Load16U { memarg } => {
                     instructions.push(Instruction::I64Load16U {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Load32S { memarg } => {
                     instructions.push(Instruction::I64Load32S {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Load32U { memarg } => {
                     instructions.push(Instruction::I64Load32U {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I32Store8 { memarg } => {
                     instructions.push(Instruction::I32Store8 {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I32Store16 { memarg } => {
                     instructions.push(Instruction::I32Store16 {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Store8 { memarg } => {
                     instructions.push(Instruction::I64Store8 {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Store16 { memarg } => {
                     instructions.push(Instruction::I64Store16 {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
                 }
                 Operator::I64Store32 { memarg } => {
                     instructions.push(Instruction::I64Store32 {
-                        offset: memarg.offset as u32,
+                        offset: offset_u32(&memarg)?,
                         align: memarg.align as u32,
                         mem: memarg.memory,
                     });
@@ -1871,10 +1895,37 @@ pub mod parse {
 
     /// Parse a WebAssembly text (WAT) module
     pub fn parse_wat(text: &str) -> Result<Module> {
-        // Use the wat crate to convert WAT to WASM binary
-        let wasm_bytes = wat::parse_str(text).context("Failed to parse WAT")?;
-        // Then parse the binary
-        parse_wasm(&wasm_bytes)
+        parse_wasm(&wat_to_wasm(text)?)
+    }
+
+    /// WAT to WASM binary with the `wat` crate alone, without loom's IR.
+    pub fn wat_to_wasm(text: &str) -> Result<Vec<u8>> {
+        wat::parse_str(text).context("Failed to parse WAT")
+    }
+
+    /// A load or store offset. The IR holds 32 bits; a larger offset (64-bit
+    /// memories only) is refused, because cutting it off changes the address.
+    fn offset_u32(memarg: &wasmparser::MemArg) -> Result<u32> {
+        u32::try_from(memarg.offset)
+            .map_err(|_| anyhow!("unsupported memory offset {}: over 32 bits", memarg.offset))
+    }
+
+    /// A table type. The IR represents 32-bit, unshared funcref and externref
+    /// tables; anything else is refused instead of re-emitted as one of those.
+    fn convert_table_type(ty: &wasmparser::TableType) -> Result<super::Table> {
+        let element_type = match ty.element_type {
+            wasmparser::RefType::FUNCREF => super::RefType::FuncRef,
+            wasmparser::RefType::EXTERNREF => super::RefType::ExternRef,
+            other => return Err(anyhow!("unsupported table element type {other:?}")),
+        };
+        if ty.table64 || ty.shared {
+            return Err(anyhow!("unsupported table: 64-bit or shared"));
+        }
+        Ok(super::Table {
+            element_type,
+            min: u32::try_from(ty.initial)?,
+            max: ty.maximum.map(u32::try_from).transpose()?,
+        })
     }
 
     /// Convert wasmparser::ValType to our ValueType.
@@ -1930,44 +1981,48 @@ pub mod encode {
         TypeSection, ValType,
     };
 
-    /// Helper function to encode a constant expression (for global initializers)
-    fn encode_const_expr(
-        instructions: &[Instruction],
-        expected_type: ValueType,
-    ) -> Result<ConstExpr> {
-        // Global initializers should be simple constant expressions
-        // For now, we support single constant instructions
-        if instructions.len() != 1 {
-            // Fallback to zero for complex expressions
-            return Ok(match expected_type {
-                ValueType::I32 => ConstExpr::i32_const(0),
-                ValueType::I64 => ConstExpr::i64_const(0),
-                ValueType::F32 => ConstExpr::f32_const(0.0.into()),
-                ValueType::F64 => ConstExpr::f64_const(0.0.into()),
-            });
-        }
+    /// Whether a custom section holds code offsets and function numbers for the
+    /// linker (`linking`, `reloc.*`). loom moves both, so the encoder never
+    /// writes such a section: a linker would patch the wrong places.
+    pub fn is_linker_section(name: &str) -> bool {
+        name == "linking" || name.starts_with("reloc.")
+    }
 
-        match &instructions[0] {
-            Instruction::I32Const(val) => Ok(ConstExpr::i32_const(*val)),
-            Instruction::I64Const(val) => Ok(ConstExpr::i64_const(*val)),
-            Instruction::F32Const(bits) => {
-                let f32_val = f32::from_bits(*bits);
-                Ok(ConstExpr::f32_const(f32_val.into()))
-            }
-            Instruction::F64Const(bits) => {
-                let f64_val = f64::from_bits(*bits);
-                Ok(ConstExpr::f64_const(f64_val.into()))
-            }
-            _ => {
-                // Fallback to zero for unsupported expressions
-                Ok(match expected_type {
-                    ValueType::I32 => ConstExpr::i32_const(0),
-                    ValueType::I64 => ConstExpr::i64_const(0),
-                    ValueType::F32 => ConstExpr::f32_const(0.0.into()),
-                    ValueType::F64 => ConstExpr::f64_const(0.0.into()),
-                })
-            }
+    /// Encode a constant expression: a global's start value or the address of
+    /// a data segment. Written out in full; an expression this does not know is
+    /// an error, never a default value.
+    fn encode_const_expr(instructions: &[Instruction]) -> Result<ConstExpr> {
+        use wasm_encoder::Encode;
+        if instructions.is_empty() {
+            return Err(anyhow!("encoder: empty constant expression"));
         }
+        let mut bytes = Vec::new();
+        for instr in instructions {
+            let op = match instr {
+                Instruction::I32Const(v) => EncoderInstruction::I32Const(*v),
+                Instruction::I64Const(v) => EncoderInstruction::I64Const(*v),
+                Instruction::F32Const(bits) => {
+                    EncoderInstruction::F32Const(f32::from_bits(*bits).into())
+                }
+                Instruction::F64Const(bits) => {
+                    EncoderInstruction::F64Const(f64::from_bits(*bits).into())
+                }
+                Instruction::GlobalGet(idx) => EncoderInstruction::GlobalGet(*idx),
+                Instruction::I32Add => EncoderInstruction::I32Add,
+                Instruction::I32Sub => EncoderInstruction::I32Sub,
+                Instruction::I32Mul => EncoderInstruction::I32Mul,
+                Instruction::I64Add => EncoderInstruction::I64Add,
+                Instruction::I64Sub => EncoderInstruction::I64Sub,
+                Instruction::I64Mul => EncoderInstruction::I64Mul,
+                other => {
+                    return Err(anyhow!(
+                        "encoder: unsupported instruction in a constant expression: {other:?}"
+                    ));
+                }
+            };
+            op.encode(&mut bytes);
+        }
+        Ok(ConstExpr::raw(bytes))
     }
 
     /// Encode to WebAssembly binary module.
@@ -2167,7 +2222,7 @@ pub mod encode {
                     shared: false,
                 };
                 // Encode the initializer expression
-                let init_expr = encode_const_expr(&global.init, global.value_type)?;
+                let init_expr = encode_const_expr(&global.init)?;
                 globals.global(global_type, &init_expr);
             }
             wasm_module.section(&globals);
@@ -3029,7 +3084,7 @@ pub mod encode {
                     data.passive(segment.data.iter().copied());
                 } else {
                     // Active data segment
-                    let offset_expr = encode_const_expr_for_offset(&segment.offset)?;
+                    let offset_expr = encode_const_expr(&segment.offset)?;
                     data.active(
                         segment.memory_index,
                         &offset_expr,
@@ -3062,6 +3117,11 @@ pub mod encode {
             // this run. Byte-identity for the common case is preserved — inputs
             // without a `wsc.*` section are unaffected.
             if name.starts_with("wsc.") {
+                continue;
+            }
+
+            // Their offsets and function numbers are the input's.
+            if is_linker_section(name) {
                 continue;
             }
 
@@ -3183,32 +3243,17 @@ pub mod encode {
         Some(payload)
     }
 
-    /// Helper function to encode offset expressions for data/element segments
-    fn encode_const_expr_for_offset(instructions: &[Instruction]) -> Result<ConstExpr> {
-        // Offset expressions should be simple constant expressions
-        if instructions.is_empty() {
-            return Ok(ConstExpr::i32_const(0));
-        }
-
-        if instructions.len() == 1 {
-            match &instructions[0] {
-                Instruction::I32Const(val) => return Ok(ConstExpr::i32_const(*val)),
-                Instruction::I64Const(val) => return Ok(ConstExpr::i64_const(*val)),
-                _ => {}
-            }
-        }
-
-        // Fallback to zero for complex expressions
-        Ok(ConstExpr::i32_const(0))
-    }
-
     /// Encode to WebAssembly text format (WAT)
     pub fn encode_wat(module: &Module) -> Result<String> {
         // First encode to WASM binary
         let wasm_bytes = encode_wasm(module)?;
 
-        // Then use wasmprinter to convert to WAT
-        wasmprinter::print_bytes(&wasm_bytes).context("Failed to convert WASM to WAT")
+        wasm_to_wat(&wasm_bytes)
+    }
+
+    /// WASM binary to WAT with `wasmprinter` alone, without loom's IR.
+    pub fn wasm_to_wat(wasm: &[u8]) -> Result<String> {
+        wasmprinter::print_bytes(wasm).context("Failed to convert WASM to WAT")
     }
 
     /// Convert our ValueType to wasm-encoder ValType

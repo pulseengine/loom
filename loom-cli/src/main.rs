@@ -46,7 +46,9 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         stats_json: Option<String>,
 
-        /// Run verification after optimization
+        /// Read the written module back and compare it with the input. A
+        /// function is proven when both versions give the same results
+        /// whenever both finish; that the new version finishes is not shown.
         #[arg(long)]
         verify: bool,
 
@@ -57,7 +59,7 @@ enum Commands {
         attestation: bool,
 
         /// Select specific optimization passes (comma-separated)
-        /// Available: directize,inline,forward-carrier,narrow-div,dce-functions,precompute,constant-folding,canonicalize,peephole-synth,cse,advanced,branches,dce,merge-blocks,vacuum,simplify-locals,dead-stores,dead-locals,vacuum-final
+        /// Available: directize,inline,forward-carrier,narrow-div,dce-functions,precompute,constant-folding,canonicalize,egraph,peephole-synth,cse,advanced,branches,dce,merge-blocks,vacuum,simplify-locals,dead-stores,dead-locals,vacuum-final
         /// Example: --passes inline,constant-folding,dce
         /// Default: all passes
         #[arg(long, value_delimiter = ',')]
@@ -612,12 +614,11 @@ fn size_gate_keeps_input(input_len: usize, optimized_len: usize, allow_growth: b
 }
 
 /// The wasm encoding of the input: the bytes themselves for a binary input,
-/// the re-encoded parse for a WAT input.
+/// the `wat` crate's encoding for a WAT input. Loom's own parser and encoder
+/// stay out of it, because the output is compared with these bytes.
 fn input_as_wasm(input_bytes: &[u8], is_wat_input: bool) -> Result<Vec<u8>> {
     if is_wat_input {
-        let module = loom_core::parse::parse_wat(std::str::from_utf8(input_bytes)?)
-            .context("Failed to parse WAT file")?;
-        loom_core::encode::encode_wasm(&module).context("Failed to encode the input")
+        loom_core::parse::wat_to_wasm(std::str::from_utf8(input_bytes)?)
     } else {
         Ok(input_bytes.to_vec())
     }
@@ -637,11 +638,7 @@ fn write_input_unchanged(
     } else if is_wat_input {
         input_bytes.to_vec()
     } else {
-        let module =
-            loom_core::parse::parse_wasm(input_bytes).context("Failed to parse WASM file")?;
-        loom_core::encode::encode_wat(&module)
-            .context("Failed to encode to WAT")?
-            .into_bytes()
+        loom_core::encode::wasm_to_wat(input_bytes)?.into_bytes()
     };
     write_validated_output(output_path, &output_bytes, &wasm_bytes, input_bytes)
 }
@@ -693,7 +690,20 @@ fn maybe_differential_gate(
     Ok(())
 }
 
-/// Optimize command implementation
+/// What `optimize_and_write` put on disk. Every path that writes an output
+/// returns one, so `optimize_command` can verify all of them in one place.
+struct Written {
+    /// The input as first read. Not read again later: the output may have
+    /// replaced it.
+    input: Vec<u8>,
+    input_is_wat: bool,
+    path: String,
+    wat: bool,
+    /// Original local index of each output function, when function DCE ran.
+    kept: Option<Vec<u32>>,
+}
+
+/// Optimize, write the output and, with `--verify`, check what was written.
 #[allow(clippy::too_many_arguments)]
 fn optimize_command(
     input: String,
@@ -710,8 +720,61 @@ fn optimize_command(
     emit_facts: bool,
     allow_growth: bool,
 ) -> Result<()> {
+    let written = optimize_and_write(
+        input,
+        output,
+        output_wat,
+        show_stats,
+        run_verify,
+        add_attestation,
+        passes,
+        islands,
+        run_differential,
+        strip_component_type,
+        no_reachability_gc,
+        emit_facts,
+        allow_growth,
+    )?;
+    if run_verify {
+        println!("\n🔍 Running verification...");
+        // Read the output back from disk, so the encoder is covered too.
+        let after = fs::read(&written.path).context("Failed to read the output back")?;
+        run_verification(
+            &input_as_wasm(&written.input, written.input_is_wat)?,
+            &input_as_wasm(&after, written.wat)?,
+            written.kept.as_deref(),
+        )?;
+    }
+    println!("\n✅ Optimization complete!");
+    Ok(())
+}
+
+/// Optimize the input and write the output.
+#[allow(clippy::too_many_arguments)]
+fn optimize_and_write(
+    input: String,
+    output: Option<String>,
+    output_wat: bool,
+    show_stats: bool,
+    run_verify: bool,
+    add_attestation: bool,
+    passes: Option<Vec<String>>,
+    islands: usize,
+    run_differential: bool,
+    strip_component_type: bool,
+    no_reachability_gc: bool,
+    emit_facts: bool,
+    allow_growth: bool,
+) -> Result<Written> {
     println!("🔧 LOOM Optimizer v{}", env!("CARGO_PKG_VERSION"));
     println!("Input: {}", input);
+
+    if run_verify && islands > 1 {
+        return Err(anyhow!(
+            "--verify does not cover --islands {islands}; nothing was written. \
+             Use one of the two"
+        ));
+    }
 
     // Determine input format
     let input_path = Path::new(&input);
@@ -729,11 +792,18 @@ fn optimize_command(
     let input_bytes = fs::read(&input).context("Failed to read input file")?;
 
     // Check if this is a component (Phase 9)
-    if !is_wat_input && input_bytes.len() > 8 {
+    if !is_wat_input && input_bytes.len() >= 8 {
         // Check magic number for component format
         // Components have: 0x00 0x61 0x73 0x6d (magic) followed by 0x0d 0x00 0x01 0x00 (component version)
         if &input_bytes[0..4] == b"\0asm" && input_bytes[4] == 0x0d && input_bytes[5] == 0x00 {
             println!("🧩 Detected WebAssembly Component!");
+            if run_verify {
+                return Err(anyhow!(
+                    "--verify does not cover components; nothing was written. \
+                     Fuse the component into one module first, or verify the core \
+                     modules inside it"
+                ));
+            }
             println!("📦 Attempting component optimization...");
             if emit_facts {
                 // #231: the component pipeline encodes its core modules
@@ -839,8 +909,13 @@ fn optimize_command(
                     // #346: components go through the same gate. `validate`
                     // handles the component grammar as well as core modules.
                     write_validated_output(&output_path, written, written, &input_bytes)?;
-                    println!("\n✅ Optimization complete!");
-                    return Ok(());
+                    return Ok(Written {
+                        input: input_bytes,
+                        input_is_wat: is_wat_input,
+                        path: output_path,
+                        wat: false,
+                        kept: None,
+                    });
                 }
                 Err(e) => {
                     println!("⚠️  Component optimization not available: {}", e);
@@ -863,6 +938,17 @@ fn optimize_command(
     let parse_time = start_parse.elapsed();
     println!("✓ Parsed in {:?}", parse_time);
 
+    if let Some((name, _)) = module
+        .custom_sections
+        .iter()
+        .find(|(name, _)| loom_core::encode::is_linker_section(name))
+    {
+        anyhow::bail!(
+            "unsupported section: {name:?}. It holds code offsets for the linker, and loom \
+             changes them. Optimize the linked module, without --emit-relocs"
+        );
+    }
+
     // #196, #345: the same table guard as `optimize_module` and the component
     // optimizer. A table module whose type identity loom does not preserve is
     // not optimized: the output is the input, and the skip is reported on
@@ -881,29 +967,21 @@ fn optimize_command(
             }
         });
         write_input_unchanged(&output_path, &input_bytes, is_wat_input, output_wat)?;
-        return Ok(());
+        return Ok(Written {
+            input: input_bytes,
+            input_is_wat: is_wat_input,
+            path: output_path,
+            wat: output_wat,
+            kept: None,
+        });
     }
 
     // Original local index of each function kept by function DCE (#573).
     let mut dce_kept: Option<Vec<u32>> = None;
 
-    // Save original module for verification (if requested)
-    let original_module = if run_verify {
-        Some(module.clone())
-    } else {
-        None
-    };
-
     // Capture the UNOPTIMIZED wasm for the behavioral differential gate (#238).
-    // For wasm input that's the input bytes; for WAT we re-encode the freshly
-    // parsed (pre-optimization) module so original and optimized are both wasm.
     let original_wasm: Option<Vec<u8>> = if run_differential {
-        Some(if is_wat_input {
-            loom_core::encode::encode_wasm(&module)
-                .context("Failed to encode original (from WAT) for differential gate")?
-        } else {
-            input_bytes.clone()
-        })
+        Some(input_as_wasm(&input_bytes, is_wat_input)?)
     } else {
         None
     };
@@ -975,7 +1053,13 @@ fn optimize_command(
                 stats.bytes_after = optimized_len;
                 stats.print();
             }
-            return Ok(());
+            return Ok(Written {
+                input: input_bytes,
+                input_is_wat: is_wat_input,
+                path: output_path,
+                wat: output_wat,
+                kept: None,
+            });
         }
 
         // Skip the serial pipeline below — the islands already ran a full
@@ -1034,8 +1118,14 @@ fn optimize_command(
         // still meaningful TODOs for island mode but out of scope for
         // this PR — the per-island Z3 + stack gates already ran inside
         // each optimization pass).
-        let _ = (run_verify, add_attestation, original_module);
-        return Ok(());
+        let _ = add_attestation;
+        return Ok(Written {
+            input: input_bytes,
+            input_is_wat: is_wat_input,
+            path: output_path,
+            wat: output_wat,
+            kept: None,
+        });
     }
 
     // Determine which passes to run
@@ -1324,7 +1414,13 @@ fn optimize_command(
             stats.bytes_after = optimized_len;
             stats.print();
         }
-        return Ok(());
+        return Ok(Written {
+            input: input_bytes,
+            input_is_wat: is_wat_input,
+            path: output_path,
+            wat: output_wat,
+            kept: None,
+        });
     }
 
     // No attestation section is written: the encoder strips every `wsc.*`
@@ -1391,31 +1487,30 @@ fn optimize_command(
         stats.print();
     }
 
-    // Run verification if requested
-    if run_verify {
-        println!("\n🔍 Running verification...");
-        if let Some(ref original) = original_module {
-            run_verification(original, &module, dce_kept.as_deref())?;
-        }
-    }
-
-    println!("\n✅ Optimization complete!");
-    Ok(())
+    Ok(Written {
+        input: input_bytes,
+        input_is_wat: is_wat_input,
+        path: output_path,
+        wat: output_wat,
+        kept: dce_kept,
+    })
 }
 
-/// Check the optimized module against the original, function by function
-/// (#573). Fails unless every function is proven equivalent or was removed by
-/// function DCE, and every module-level part maps back to the original.
-fn run_verification(
-    original: &loom_core::Module,
-    optimized: &loom_core::Module,
-    dce_kept: Option<&[u32]>,
-) -> Result<()> {
-    use loom_core::verify::{MODULE_LEVEL, check_module};
+/// Printed with a counterexample: it can be a false alarm where `directize`
+/// replaced a `call_indirect`, and looks the same as a real fault.
+const REFUTED_HINT: &str = "  Do not use this output. If the input has a `call_indirect`, this can be a false alarm.
+  To find out, run again without the `directize` pass, and use the result only if loom exits with 0:
+    --passes inline,forward-carrier,narrow-div,dce-functions,precompute,constant-folding,canonicalize,egraph,peephole-synth,cse,advanced,branches,dce,merge-blocks,vacuum,simplify-locals,dead-stores,dead-locals,vacuum-final";
+
+/// Check the written module against the input, function by function (#573).
+/// Fails unless every function in the output is proven equivalent and every
+/// module-level part maps back to the original.
+fn run_verification(original: &[u8], written: &[u8], dce_kept: Option<&[u32]>) -> Result<()> {
+    use loom_core::verify::{MODULE_LEVEL, check_written_module};
 
     println!("🔬 Checking every function against its original...");
-    let check = check_module(original, optimized, dce_kept);
-    let total = original.functions.len();
+    let check = check_written_module(original, written, dce_kept)?;
+    let total = loom_core::parse::parse_wasm(original)?.functions.len();
     println!(
         "  {} of {} functions proven equivalent, {} removed as unreferenced, {} not verified, {} refuted",
         check.proven,
@@ -1428,8 +1523,16 @@ fn run_verification(
             .count(),
         check.refuted.len()
     );
+    let checked = check.proven + check.refuted.len();
+    println!(
+        "  checked {checked} of {} functions in the output",
+        check.output_functions
+    );
     for idx in &check.refuted {
         println!("  ❌ function {idx}: counterexample found");
+    }
+    if !check.refuted.is_empty() {
+        println!("{REFUTED_HINT}");
     }
     const SHOWN: usize = 20;
     for (idx, reason) in check.unverified.iter().take(SHOWN) {
@@ -1442,7 +1545,12 @@ fn run_verification(
     if check.unverified.len() > SHOWN {
         println!("  ... and {} more", check.unverified.len() - SHOWN);
     }
-    if check.verified() {
+    if check.verified() && check.output_functions == 0 {
+        println!(
+            "  nothing to compare: the output has no functions. Declarations and constant data match"
+        );
+        Ok(())
+    } else if check.verified() {
         println!("  ✅ every function proven equivalent (return values, globals, memory, traps)");
         Ok(())
     } else if !check.refuted.is_empty() {
@@ -1452,7 +1560,9 @@ fn run_verification(
         ))
     } else {
         Err(anyhow!(
-            "verification incomplete: {} item(s) not verified; the output is not proven equivalent",
+            "verification incomplete: checked {checked} of {} functions, {} item(s) not verified; \
+             the output is not proven equivalent",
+            check.output_functions,
             check.unverified.len()
         ))
     }

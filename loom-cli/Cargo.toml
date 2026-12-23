@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Command-line interface for LOOM WebAssembly optimizer"
+exclude = ["tests/spec", "tests/spec_suite.rs"]
 
 [dependencies]
 # Core library
@@ -46,3 +47,38 @@ path = "src/main.rs"
 
 [dev-dependencies]
 wat = { workspace = true }
+wast = { version = "263", default-features = false, features = ["wasm-module"] }
+# default-features = false + wasmtime 49's full default set MINUS `cache`.
+# `cache` (on-disk compiled-module cache) pulls wasmtime-internal-cache ->
+# zstd 0.13 / zstd-safe 7 / zstd-sys 2.0, which carry RUSTSEC-2026-0391,
+# -0398, -0403, -0410 (and a run of unsound advisories) with no fix
+# reachable on the 0.13 line. loom never configures a module cache.
+# Keep this list in sync with wasmtime's `default` on every wasmtime bump
+# (and with the wasmtime declarations in loom-core and loom-testing).
+wasmtime = { version = "51.0.2", default-features = false, features = [
+    "anyhow",
+    "async",
+    "backtrace",
+    "gc",
+    "gc-copying",
+    "gc-drc",
+    "gc-null",
+    "wat",
+    "profiling",
+    "parallel-compilation",
+    "cranelift",
+    "pooling-allocator",
+    "demangle",
+    "addr2line",
+    "coredump",
+    "debug-builtins",
+    "runtime",
+    "component-model",
+    "component-model-async",
+    "threads",
+    "stack-switching",
+    "std",
+    "debug",
+    "compile-time-builtins",
+    "wit-parser",
+] }

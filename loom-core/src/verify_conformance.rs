@@ -470,6 +470,22 @@ fn check_module(path: &Path, bytes: &[u8], tally: &mut Tally, engine: &Engine) {
     }
 }
 
+/// The modules inside a component, or the file itself.
+fn modules_of(bytes: &[u8]) -> Vec<&[u8]> {
+    if !wasmparser::Parser::is_component(bytes) {
+        return vec![bytes];
+    }
+    wasmparser::Parser::new(0)
+        .parse_all(bytes)
+        .filter_map(|payload| match payload.expect("valid component") {
+            wasmparser::Payload::ModuleSection {
+                unchecked_range, ..
+            } => Some(&bytes[crate::to_usize_range(unchecked_range).expect("in the file")]),
+            _ => None,
+        })
+        .collect()
+}
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
@@ -576,9 +592,16 @@ fn executor_agrees_with_wasmtime_on_corpus() {
     assert!(!files.is_empty(), "empty corpus");
     let engine = Engine::default();
     let mut t = Tally::default();
+    let mut in_components = 0;
     for f in &files {
         let bytes = std::fs::read(root.join(f)).expect("read corpus file");
-        check_module(Path::new(f), &bytes, &mut t, &engine);
+        let before = t.compared;
+        for module in modules_of(&bytes) {
+            check_module(Path::new(f), module, &mut t, &engine);
+        }
+        if wasmparser::Parser::is_component(&bytes) {
+            in_components += t.compared - before;
+        }
     }
     eprintln!(
         "executor conformance, corpus of {}: {}",
@@ -590,6 +613,8 @@ fn executor_agrees_with_wasmtime_on_corpus() {
     // executor change that drops functions out of the comparison fails here.
     assert!(t.functions >= 232, "{}", report(&t));
     assert!(t.compared >= 1392, "{}", report(&t));
+    // The two component fixtures hold five functions.
+    assert_eq!(in_components, 5 * INPUTS_PER_FUNCTION, "{}", report(&t));
     // The executor leaves the saturating float-to-int conversions
     // unconstrained: sound, not exact. Any other function that becomes wider
     // is a loss of precision to look at.

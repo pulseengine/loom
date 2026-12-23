@@ -1,3 +1,5 @@
+# Copied from upstream unchanged.
+exclude: ^loom-cli/tests/spec/.*\.wast$
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.5.0

@@ -1721,16 +1721,17 @@ pub fn type_identity_is_structural(module: &Module) -> bool {
     true
 }
 
-/// Can loom optimize this module without changing what its tables call (#196)?
+/// Can loom optimize this module without changing the type of a function, and
+/// so what its tables call and what its exports link to (#196)?
 ///
-/// `Err` names why not. A module whose element segments reference no function
-/// has no `call_indirect` target to get wrong. Otherwise the module must have
-/// structural type identity ([`type_identity_is_structural`]); the passes that
+/// `Err` names why not. The module must have structural type identity
+/// ([`type_identity_is_structural`]), with or without a table: another module
+/// that imports an exported function checks the same identity. The passes that
 /// renumber functions rewrite the element section or decline, and `directize`
 /// folds only slots whose content is fixed for the whole run.
 pub fn table_handling_is_sound(module: &Module) -> std::result::Result<(), &'static str> {
-    if element_section_references_functions(module) && !type_identity_is_structural(module) {
-        return Err(crate::component_optimizer::SKIP_REASON_FUNCREF_ELEMENTS);
+    if !type_identity_is_structural(module) {
+        return Err(crate::component_optimizer::SKIP_REASON_TYPE_IDENTITY);
     }
     Ok(())
 }

@@ -11,8 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const REASON: &str =
-    "function-referencing element table with GC type identity loom does not preserve (#196)";
+const REASON: &str = "module with GC type identity loom does not preserve (#196)";
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
