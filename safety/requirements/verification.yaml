@@ -2560,7 +2560,7 @@ artifacts:
       steps:
         - run: cargo test --release -p loom-core --test parser_refuses_unsupported --test module_check --test data_address_preserved --test nested_component_unchanged
         - run: cargo test --release -p loom-cli --test optimize_verify --test spec_suite --test element_guard
-    status: draft
+    status: verified
     release: v1.8.0
     tags: [verification]
     links:

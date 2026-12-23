@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-23
+
+loom refuses modules with parts it does not support, and `--verify` checks the
+file that was written. Optimize after linking or fusing, not before.
+
 ### Security
 
 - wasmtime 51.0.2 and cranelift 0.138.2 in `Cargo.lock` and `fuzz/Cargo.lock` fix RUSTSEC-2026-0691, -0692 and -0693. The manifests in `loom-core`, `loom-testing` and `fuzz` require at least 51.0.2.
@@ -20,8 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- loom refuses modules with features it does not support, with an error that names the feature.
-- `loom optimize --verify` reads the written file back from disk and compares it with the input, including declarations, constant data and global start values. It prints how many of the output's functions were checked, and exits non-zero unless all of them were. With a component as input or `--islands` above 1 it stops with an error and writes nothing.
+- loom refuses modules with features it does not support, with an error that names the feature: 64-bit tables, tables with a start value or with typed references, exception tags, memory offsets above 32 bits, and `dylink.0`, `linking` or `reloc.*` sections. The exit code is 1 and no file is written.
+- A module with related function types (subtypes) is written unchanged.
+- A component inside a component is copied unchanged. A component without a core module of its own is refused. In a component, `linking` and `reloc.*` sections are left out of the optimized modules, with a message.
+- A data segment's address is written in full when it is not a plain number.
+- `loom optimize --verify` reads the written file back from disk and compares it with the input, including declarations, constant data and global start values. It prints how many of the output's functions were checked, and exits non-zero unless all of them were. With a component as input or `--islands` above 1 it stops with an error and writes nothing. If the output has no functions, it says that there is nothing to compare. With a counterexample it prints how to run again without `directize`, which can cause a false alarm.
+- Float additions, subtractions, multiplications and divisions with an identity constant (`x + 0.0`, `x * 1.0`) are kept: the rewrite changed the sign of -0.0 and signaling NaNs (#593). v1.7.0 already reverted it by proof.
 - 64-bit `div_u`/`rem_u` with both operands zero-extended from 32 bits are validated through `div_u_narrowing`/`rem_u_narrowing`, proven in Rocq (`proofs/simplify/NarrowDivision.v`, #605), instead of a solver query per divisor.
 
 ## [1.7.0] - 2026-12-11
