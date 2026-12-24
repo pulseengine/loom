@@ -64,13 +64,13 @@ loom optimize input.wasm -o output.wasm --verify
 - Reverts a single function on counterexample; reports overall stats
 - Z3 verification feature is on by default
 
-### Without Z3 (faster, no semantic proofs)
+### Without a solver
 ```bash
 cargo build --release --no-default-features
-loom optimize input.wasm -o output.wasm --verify
+loom optimize input.wasm -o output.wasm
 ```
-- Skips Z3 (verification feature off)
-- `--verify` runs ISLE-rule property checks only
+- This build can prove no change, so it keeps every changed function as it was and prints a warning
+- `--verify` always fails
 
 If installing Z3 from scratch:
 ```bash
