@@ -178,6 +178,17 @@ fn loom() -> Command {
     command
 }
 
+/// Whether the program under test was built with a solver: as this test was,
+/// or as `LOOM_UNDER_TEST_SOLVER` (`yes` or `no`) says for another program.
+fn has_solver() -> bool {
+    match std::env::var("LOOM_UNDER_TEST_SOLVER").as_deref() {
+        Ok("yes") => true,
+        Ok("no") => false,
+        Ok(other) => panic!("LOOM_UNDER_TEST_SOLVER is {other:?}, not yes or no"),
+        Err(_) => cfg!(feature = "verification"),
+    }
+}
+
 fn tempdir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("loom-examples-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -188,7 +199,7 @@ fn assert_right(nops: usize, args: &[&str]) {
     let (wrong, changed) = check(nops, args);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // Without a solver nothing may change, so only the results count there.
-    if cfg!(feature = "verification") {
+    if has_solver() {
         assert!(changed > 0, "loom changed no example, nothing was tested");
     }
 }
@@ -203,8 +214,9 @@ fn the_call_order_module_returns_two() {
 #[test]
 fn small_examples_keep_their_results() {
     assert_right(0, &[]);
-    #[cfg(feature = "verification")]
-    assert_right(0, &["--verify"]);
+    if has_solver() {
+        assert_right(0, &["--verify"]);
+    }
 }
 
 #[test]
@@ -214,9 +226,10 @@ fn examples_above_the_size_limit_keep_their_results() {
 }
 
 #[test]
-#[cfg(feature = "verification")]
 fn examples_above_the_size_limit_keep_their_results_with_verify() {
-    assert_right(2100, &["--verify"]);
+    if has_solver() {
+        assert_right(2100, &["--verify"]);
+    }
 }
 
 #[test]
@@ -238,10 +251,10 @@ fn each_pass_alone_keeps_the_results() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A build without a solver says that it keeps no changed function.
+/// A build without a solver says that it keeps no changed function; one with a
+/// solver has no reason to.
 #[test]
-#[cfg(not(feature = "verification"))]
-fn a_build_without_a_solver_says_so() {
+fn only_a_build_without_a_solver_says_so() {
     let dir = tempdir("notice");
     let (from, to) = (dir.join("in.wasm"), dir.join("out.wasm"));
     std::fs::write(&from, module("592a", 0)).unwrap();
@@ -254,5 +267,9 @@ fn a_build_without_a_solver_says_so() {
         .expect("run loom");
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
-    assert!(stderr.contains("built without a solver"), "{stderr}");
+    assert_eq!(
+        stderr.contains("built without a solver"),
+        !has_solver(),
+        "{stderr}"
+    );
 }
