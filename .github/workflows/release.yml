@@ -363,6 +363,16 @@ jobs:
           [ "$out" = "loom ${VERSION#v}" ] \
             || { echo "::error::expected 'loom ${VERSION#v}', got '$out'"; exit 1; }
 
+      # The file that is about to be released, not a second build: what it
+      # writes for the published examples has to compute the same results.
+      - name: The released loom.wasm keeps the examples' results
+        run: |
+          set -euo pipefail
+          export LOOM_UNDER_TEST="wasmtime run --dir / $PWD/target/wasm32-wasip2/release/loom.wasm"
+          cargo +1.100.0 test --locked -p loom-cli --no-default-features --features attestation \
+            --test issue_examples | tee examples.log
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' examples.log
+
       - name: Name the asset
         env:
           INPUT_TAG: ${{ inputs.tag }}
