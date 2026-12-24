@@ -300,6 +300,47 @@ jobs:
             target/release/loom
             target/release/loom.exe
 
+  # The script that tests the released Linux programs in release.yml, on the
+  # program built above and packed the same way, so that a tag is not its
+  # first run. The aarch64 programs and the published archives are tested in
+  # the release only.
+  released-programs:
+    name: Test released programs (script, x86_64)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.100.0"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: loom-ubuntu-24.04
+          path: built
+      - name: Pack the program and run the examples through it
+        run: |
+          set -euo pipefail
+          mkdir -p staging archives
+          cp "$(find built -type f -name loom)" README.md LICENSE staging/
+          chmod +x staging/loom
+          tar -czf archives/loom-pr-x86_64-unknown-linux-gnu.tar.gz -C staging .
+          scripts/test-released-programs.sh archives x86_64-unknown-linux-gnu
+      - name: The script rejects a program that does nothing
+        run: |
+          set -euo pipefail
+          mkdir -p nothing rejected
+          printf '#!/bin/sh\nexit 0\n' > nothing/loom
+          chmod +x nothing/loom
+          tar -czf rejected/loom-pr-x86_64-unknown-linux-gnu.tar.gz -C nothing .
+          if scripts/test-released-programs.sh rejected x86_64-unknown-linux-gnu > rejected.log 2>&1; then
+            cat rejected.log
+            echo "::error::a program that does nothing passed"
+            exit 1
+          fi
+          grep -Fq 'test small_examples_keep_their_results ... FAILED' rejected.log \
+            || { cat rejected.log; echo "::error::rejected for another reason"; exit 1; }
+
   # DD-18: the static musl release targets, built on every PR by the same
   # script release.yml runs, so they have evidence before a tag. The script
   # prints the build time and binary size DD-18 asks to compare against gnu.

@@ -1,5 +1,11 @@
 name: Release
 
+# Everything loom publishes leaves through the create-release job: archives,
+# loom.wasm, checksums, provenance and signature. It waits for every build and
+# for test-linux. When a job before it is red after the tag was pushed, nothing
+# is published. The tag stays where it is, and the repair is the next patch
+# version; a tag is never moved.
+
 # Release variant: serialize per-tag, never cancel. A cancelled release
 # mid-publish leaves the GitHub Release page, build attestations, and
 # per-target binary archives in an inconsistent state — better to queue
