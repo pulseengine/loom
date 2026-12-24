@@ -142,7 +142,7 @@ fn check(nops: usize, args: &[&str]) -> (Vec<String>, usize) {
         let input = module(name, nops);
         let (from, to) = (dir.join("in.wasm"), dir.join(format!("{name}.wasm")));
         std::fs::write(&from, &input).unwrap();
-        let run = Command::new(env!("CARGO_BIN_EXE_loom"))
+        let run = loom()
             .arg("optimize")
             .arg(&from)
             .arg("-o")
@@ -163,6 +163,19 @@ fn check(nops: usize, args: &[&str]) -> (Vec<String>, usize) {
         }
     }
     (wrong, changed)
+}
+
+/// The program under test: the one built with this test, or the command in
+/// `LOOM_UNDER_TEST` (words separated by spaces), such as a wasmtime call
+/// that runs a released `loom.wasm`.
+fn loom() -> Command {
+    let Ok(line) = std::env::var("LOOM_UNDER_TEST") else {
+        return Command::new(env!("CARGO_BIN_EXE_loom"));
+    };
+    let mut words = line.split_whitespace();
+    let mut command = Command::new(words.next().expect("LOOM_UNDER_TEST is empty"));
+    command.args(words);
+    command
 }
 
 fn tempdir(name: &str) -> PathBuf {
@@ -232,7 +245,7 @@ fn a_build_without_a_solver_says_so() {
     let dir = tempdir("notice");
     let (from, to) = (dir.join("in.wasm"), dir.join("out.wasm"));
     std::fs::write(&from, module("592a", 0)).unwrap();
-    let run = Command::new(env!("CARGO_BIN_EXE_loom"))
+    let run = loom()
         .arg("optimize")
         .arg(&from)
         .arg("-o")

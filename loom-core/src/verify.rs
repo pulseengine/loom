@@ -2994,14 +2994,18 @@ pub fn verify_function_equivalence_with_result(
     })
 }
 
-/// Stub for when verification is disabled
+/// Without a solver only the identity is known to be right.
 #[cfg(not(feature = "verification"))]
 pub fn verify_function_equivalence_with_result(
-    _original: &crate::Function,
-    _optimized: &crate::Function,
-    _pass_name: &str,
+    original: &crate::Function,
+    optimized: &crate::Function,
+    pass_name: &str,
 ) -> VerificationResult {
-    VerificationResult::Verified
+    if same_function(original, optimized) {
+        VerificationResult::Verified
+    } else {
+        VerificationResult::Error(format!("{pass_name}: this build has no solver"))
+    }
 }
 
 #[cfg(feature = "verification")]
