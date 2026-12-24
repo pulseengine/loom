@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to LOOM!
 
+Using AI tools is fine; the same rules apply to every change, see our [AI policy](https://pulseengine.eu/ai-policy/).
+
 ## Development Setup
 
 ### Prerequisites
