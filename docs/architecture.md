@@ -9,7 +9,6 @@ Deep dive into LOOM's internal architecture, optimization pipeline, and implemen
 - [ISLE Integration](#isle-integration)
 - [Verification System](#verification-system)
 - [Data Structures](#data-structures)
-- [Performance Considerations](#performance-considerations)
 - [Extension Points](#extension-points)
 
 ## Overview
