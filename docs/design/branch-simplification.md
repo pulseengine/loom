@@ -2,7 +2,7 @@
 
 ## Overview
 
-Branch simplification optimizes control flow by removing redundant branches, folding constant conditions, and simplifying branch patterns. This is a high-impact optimization affecting 30-40% of real-world WebAssembly code.
+Branch simplification optimizes control flow by removing redundant branches, folding constant conditions, and simplifying branch patterns.
 
 ## Types of Branch Optimizations
 
@@ -334,8 +334,7 @@ If we select one branch, we must ensure it produces the correct type.
 
 - **Time Complexity**: O(n) - single pass through instructions
 - **Space Complexity**: O(n) - rebuilding instruction list
-- **Expected Reduction**: 10-15% instruction count in typical code
-- **Cascading Effect**: Enables 20-30% more DCE opportunities
+- **Cascading Effect**: Exposes dead code to DCE
 
 ## Future Enhancements
 

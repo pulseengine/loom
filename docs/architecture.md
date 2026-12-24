@@ -17,7 +17,7 @@ Deep dive into LOOM's internal architecture, optimization pipeline, and implemen
 LOOM is a WebAssembly optimizer built around three core principles:
 
 1. **Correctness**: Formal verification ensures optimizations preserve semantics
-2. **Performance**: Ultra-fast optimization (10-30 µs) with excellent results
+2. **Smaller files**: See the [measured sizes](analysis/loom-vs-binaryen.md#measured-sizes)
 3. **Maintainability**: Declarative ISLE rules make optimizations easy to understand and extend
 
 ### Architecture Diagram
@@ -99,9 +99,9 @@ LOOM is a WebAssembly optimizer built around three core principles:
 │                           ▼                                     │
 │  ┌─────────────────────────────────────────────────────────┐  │
 │  │  Phase 5: Advanced (Strength Reduction)                 │  │
-│  │  - x * 8 → x << 3  (2-3x speedup)                      │  │
-│  │  - x / 4 → x >> 2  (2-3x speedup)                      │  │
-│  │  - x % 32 → x & 31 (2-3x speedup)                      │  │
+│  │  - x * 8 → x << 3                                      │  │
+│  │  - x / 4 → x >> 2                                      │  │
+│  │  - x % 32 → x & 31                                     │  │
 │  └─────────────────────────────────────────────────────────┘  │
 │                           │                                     │
 │                           ▼                                     │
@@ -328,8 +328,6 @@ match (op, const_val) {
     }
 }
 ```
-
-**Speedup**: 2-3x for power-of-2 operations
 
 #### Common Subexpression Elimination (CSE)
 
@@ -629,41 +627,6 @@ pub enum Instruction {
     End,
 }
 ```
-
-## Performance Considerations
-
-### Why So Fast?
-
-**Benchmark Results**: 10-30 µs for most modules
-
-**Key Optimizations**:
-1. **Minimal allocations**: Reuse vectors where possible
-2. **Single-pass parsing**: No intermediate representations
-3. **Lazy evaluation**: Only convert to ISLE terms when needed
-4. **Efficient encoding**: wasm-encoder is extremely fast (183ns!)
-5. **No file I/O in hot path**: Read once, optimize in memory
-
-### Bottlenecks
-
-**Measured via profiling**:
-- Parsing: ~7 µs (fast!)
-- ISLE conversion: ~2-3 µs per function
-- Optimization passes: ~5-15 µs total
-- Encoding: ~0.18 µs (183ns - negligible!)
-
-**Slowest phases**:
-1. CSE (expression hashing)
-2. Function inlining (call graph analysis)
-3. Loop optimization (modified local tracking)
-
-### Scalability
-
-**Tested on**:
-- Small modules (10 functions): <10 µs
-- Medium modules (100 functions): ~50-100 µs
-- Large modules (1000 functions): ~500 µs - 1ms
-
-**Linear scaling**: O(n) where n = number of instructions
 
 ## Extension Points
 

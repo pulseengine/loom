@@ -453,7 +453,6 @@ Result: 2 registers instead of 3
 - Rebuild locals vector with new type declarations
 
 **Benefits:**
-- 10-15% binary size reduction expected
 - Lower indices use smaller LEB128 encoding
 - Matches wasm-opt's register allocation
 
@@ -752,7 +751,6 @@ Tracks optimization metrics:
 
 **Step 2: Optimize Each Module (lines 135-146)**
 - Applies LOOM's 12-phase pipeline to each core module
-- 80-95% size reduction on module code expected
 - Errors logged but don't fail entire component
 
 **Step 3: Reconstruct Component (lines 149)**
@@ -939,11 +937,3 @@ Complete pipeline from `loom-cli/src/main.rs` lines 237-246:
 6. Floating-point support missing
 7. Component-level optimizations deferred
 8. Memory operation optimizations incomplete
-
-### Optimization Benefits Expected:
-- Constant folding: 5-10% reduction
-- Dead code elimination: 3-8%
-- Strength reduction & algebraic: 2-5%
-- Local coalescing: 10-15%
-- Function inlining: 5-10%
-- **Total: 25-50%+ combined reduction**
