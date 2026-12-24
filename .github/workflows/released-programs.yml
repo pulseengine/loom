@@ -1,0 +1,73 @@
+name: Released programs
+
+# The script that tests the released Linux programs in release.yml, on the
+# x86_64 program of this change and packed the same way, so that a tag is not
+# its first run. The aarch64 and musl programs and the published archives are
+# tested in the release only.
+#
+# One job that builds what it tests: a job that needs another one is skipped
+# when that one fails, and a skipped required check counts as passed. It runs
+# on merge_group too, so that it can become a required check.
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  released-programs:
+    name: Test released programs (script, x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      # Documentation alone changes no program. Every other case, a failed
+      # detection included, runs all steps.
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/changed-areas.sh
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        if: steps.filter.outputs.code != 'false'
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.filter.outputs.code != 'false'
+      - name: Build loom
+        if: steps.filter.outputs.code != 'false'
+        run: cargo build --locked --release -p loom-cli
+      - name: Pack the program and run the examples through it
+        if: steps.filter.outputs.code != 'false'
+        run: |
+          set -euo pipefail
+          mkdir -p staging archives
+          cp target/release/loom README.md LICENSE staging/
+          tar -czf archives/loom-pr-x86_64-unknown-linux-gnu.tar.gz -C staging .
+          scripts/test-released-programs.sh archives x86_64-unknown-linux-gnu
+      - name: The script rejects a program that does nothing
+        if: steps.filter.outputs.code != 'false'
+        run: |
+          set -euo pipefail
+          mkdir -p nothing rejected
+          printf '#!/bin/sh\nexit 0\n' > nothing/loom
+          chmod +x nothing/loom
+          tar -czf rejected/loom-pr-x86_64-unknown-linux-gnu.tar.gz -C nothing .
+          if scripts/test-released-programs.sh rejected x86_64-unknown-linux-gnu > rejected.log 2>&1; then
+            cat rejected.log
+            echo "::error::a program that does nothing passed"
+            exit 1
+          fi
+          grep -Fq 'test small_examples_keep_their_results ... FAILED' rejected.log \
+            || { cat rejected.log; echo "::error::rejected for another reason"; exit 1; }
