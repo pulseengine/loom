@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-25
+
+A loom without a solver could write programs that compute wrong results, with
+exit code 0. This affects `loom.wasm` and any loom built with
+`--no-default-features`. If you used one, optimize again from the original file.
+
+### Fixed
+
+- Without a solver, loom keeps no changed function that it cannot prove, prints a warning on every run, and `--verify` fails. Up to 1.8.0 it kept every change, also those the solver rejects. `loom.wasm` therefore optimizes much less than the native program.
+- The build command for `loom.wasm` in the README names the features it needs.
+
+### Added
+
+- The release job runs the examples of #588 to #592 and #594 to #596 through the `loom.wasm` and the Linux programs it is about to publish, and stops when a result is wrong. The same script runs on pull requests that change more than documentation.
+
 ## [1.8.0] - 2026-12-23
 
 loom refuses modules with parts it does not support, and `--verify` checks the
