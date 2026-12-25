@@ -79,10 +79,12 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/issue-examples")
 }
 
-/// The fixture with its padding filled in: `PAD` is `nops` nops, `PADX` a
-/// chain of xors on local 0 that no pass can fold.
+/// The template with its padding filled in: `PAD` is `nops` nops, `PADX` a
+/// chain of xors on local 0 that no pass can fold. The files end in `.wat.in`
+/// because scripts/recheck_corpus.sh optimizes every `.wat` file, and a
+/// template does not parse.
 fn module(name: &str, nops: usize) -> Vec<u8> {
-    let text = std::fs::read_to_string(fixtures().join(format!("{name}.wat"))).unwrap();
+    let text = std::fs::read_to_string(fixtures().join(format!("{name}.wat.in"))).unwrap();
     let xors = "local.get 0 local.get 0 i32.const 7 i32.rotl i32.xor local.set 0 ".repeat(nops / 5);
     let text = text
         .replace("PADX", &xors)
