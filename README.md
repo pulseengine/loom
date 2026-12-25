@@ -92,7 +92,7 @@ Z3 SMT translation validation is **on by default** (`default = ["verification", 
 cargo build --release
 loom optimize input.wasm -o output.wasm --verify
 
-# Disable Z3 (faster, no translation validation)
+# Without a solver: loom can prove no change, so it keeps every changed function as it was
 cargo build --release --no-default-features
 ```
 
@@ -115,13 +115,13 @@ See [docs/guides/formal-verification.md](docs/guides/formal-verification.md) for
 
 ```bash
 cargo build --release                            # Standard build (Z3 on by default)
-cargo build --release --no-default-features      # Without Z3 verification
+cargo build --release --no-default-features      # Without a solver: keeps no changed function
 cargo test                                       # Run tests
 cargo bench                                      # Run benchmarks
 
 # WASM build (CI uses these exact steps)
 rustup target add wasm32-wasip2
-cargo build --release --target wasm32-wasip2 --package loom-cli
+cargo build --release --target wasm32-wasip2 --package loom-cli --no-default-features --features attestation
 ```
 
 ## License

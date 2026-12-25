@@ -1,5 +1,11 @@
 name: Release
 
+# Everything loom publishes leaves through the create-release job: archives,
+# loom.wasm, checksums, provenance and signature. It waits for every build and
+# for test-linux. When a job before it is red after the tag was pushed, nothing
+# is published. The tag stays where it is, and the repair is the next patch
+# version; a tag is never moved.
+
 # Release variant: serialize per-tag, never cancel. A cancelled release
 # mid-publish leaves the GitHub Release page, build attestations, and
 # per-target binary archives in an inconsistent state — better to queue
@@ -373,11 +379,63 @@ jobs:
           cp target/wasm32-wasip2/release/loom.wasm "$ASSET"
           echo "ASSET=$ASSET" >> "$GITHUB_ENV"
 
+      # The file that is uploaded below, not a second build: what it writes for
+      # the published examples has to compute the same results.
+      - name: The released loom.wasm keeps the examples' results
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          sha256sum "$ASSET"
+          export LOOM_UNDER_TEST="wasmtime run --dir / $PWD/$ASSET"
+          export LOOM_UNDER_TEST_SOLVER=no
+          cargo +1.100.0 test --locked -p loom-cli --no-default-features --features attestation \
+            --test issue_examples | tee examples.log
+          for t in small_examples_keep_their_results examples_above_the_size_limit_keep_their_results \
+            each_pass_alone_keeps_the_results; do
+            grep -Fxq "test $t ... ok" examples.log || { echo "::error::$t did not run"; exit 1; }
+          done
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: binary-wasm32-wasip2
           path: ${{ env.ASSET }}
           retention-days: 7
+
+  # ── The Linux programs from the archives that get published ───────────
+  # Each runner unpacks the archives for its own processor and runs the
+  # issue examples through the programs inside. The log names every archive
+  # it does not test. create-release waits for this job.
+  test-linux:
+    name: Test released programs (${{ matrix.arch }}-linux)
+    needs: [build-binaries, build-musl, build-wasm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Download the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: The released Linux programs keep the examples' results
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: scripts/test-released-programs.sh artifacts "$ARCH-unknown-linux-gnu" "$ARCH-unknown-linux-musl"
 
   # ── Create the GitHub Release: checksums, provenance, signing ─────────
   # Verbatim from pulseengine/synth's release.yml Phase-6 block, only the
@@ -385,7 +443,7 @@ jobs:
   # crates/synth-cli/Cargo.toml).
   create-release:
     name: Create GitHub Release
-    needs: [build-binaries, build-musl, build-wasm]
+    needs: [build-binaries, build-musl, build-wasm, test-linux]
     runs-on: ubuntu-24.04
     permissions:
       # Keyless signing + provenance need an OIDC token; release-asset

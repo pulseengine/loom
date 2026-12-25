@@ -720,6 +720,12 @@ fn optimize_command(
     emit_facts: bool,
     allow_growth: bool,
 ) -> Result<()> {
+    if !cfg!(feature = "verification") {
+        eprintln!(
+            "warning: this loom was built without a solver. It cannot prove a change, \
+             so it keeps every changed function as it was."
+        );
+    }
     let written = optimize_and_write(
         input,
         output,

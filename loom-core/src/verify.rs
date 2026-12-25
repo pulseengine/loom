@@ -2845,12 +2845,12 @@ pub fn verify_function_equivalence_with_backend(
 /// Stub for when verification feature is disabled
 #[cfg(not(feature = "verification"))]
 pub fn verify_function_equivalence(
-    _original: &crate::Function,
-    _optimized: &crate::Function,
+    original: &crate::Function,
+    optimized: &crate::Function,
     _pass_name: &str,
 ) -> Result<bool> {
-    // When verification is disabled, assume the optimization is correct
-    Ok(true)
+    // Without a solver only the identity is known to be right.
+    Ok(same_function(original, optimized))
 }
 
 /// Verify function equivalence and return detailed result for coverage tracking.
@@ -2994,14 +2994,18 @@ pub fn verify_function_equivalence_with_result(
     })
 }
 
-/// Stub for when verification is disabled
+/// Without a solver only the identity is known to be right.
 #[cfg(not(feature = "verification"))]
 pub fn verify_function_equivalence_with_result(
-    _original: &crate::Function,
-    _optimized: &crate::Function,
-    _pass_name: &str,
+    original: &crate::Function,
+    optimized: &crate::Function,
+    pass_name: &str,
 ) -> VerificationResult {
-    VerificationResult::Verified
+    if same_function(original, optimized) {
+        VerificationResult::Verified
+    } else {
+        VerificationResult::Error(format!("{pass_name}: this build has no solver"))
+    }
 }
 
 #[cfg(feature = "verification")]
@@ -3526,12 +3530,12 @@ fn verify_function_equivalence_with_context_uncounted(
 /// Stub for when verification feature is disabled
 #[cfg(not(feature = "verification"))]
 pub fn verify_function_equivalence_with_context(
-    _original: &crate::Function,
-    _optimized: &crate::Function,
+    original: &crate::Function,
+    optimized: &crate::Function,
     _pass_name: &str,
     _sig_ctx: &VerificationSignatureContext,
 ) -> Result<bool> {
-    Ok(true)
+    Ok(same_function(original, optimized))
 }
 
 /// Verify a module transformation by checking each function
@@ -3586,11 +3590,13 @@ pub fn verify_module_transformation(
 /// Stub for when verification feature is disabled
 #[cfg(not(feature = "verification"))]
 pub fn verify_module_transformation(
-    _original: &Module,
-    _optimized: &Module,
+    original: &Module,
+    optimized: &Module,
     _pass_name: &str,
 ) -> Result<bool> {
-    Ok(true)
+    Ok(original.functions.len() == optimized.functions.len()
+        && std::iter::zip(&original.functions, &optimized.functions)
+            .all(|(a, b)| same_function(a, b)))
 }
 
 /// Compute verification coverage for a module transformation.
@@ -4134,49 +4140,90 @@ pub enum TranslationResult {
     Unknown(String),
 }
 
-/// Stub TranslationValidator for when verification is disabled
+/// Without a solver no change can be proven, so only an unchanged function is
+/// accepted and every changed one gets its original body back.
 #[cfg(not(feature = "verification"))]
 pub struct TranslationValidator {
-    #[allow(dead_code)]
+    original: crate::Function,
     pass_name: String,
 }
 
 #[cfg(not(feature = "verification"))]
 impl TranslationValidator {
-    /// Create a stub validator (does nothing when verification disabled)
-    pub fn new(_func: &crate::Function, pass_name: &str) -> Self {
+    /// Remember `func` as the original.
+    pub fn new(func: &crate::Function, pass_name: &str) -> Self {
         Self {
+            original: func.clone(),
             pass_name: pass_name.to_string(),
         }
     }
 
-    /// Create a stub validator with context (does nothing when verification disabled)
+    /// Remember `func` as the original; the context is not used.
     pub fn new_with_context(
-        _func: &crate::Function,
+        func: &crate::Function,
         pass_name: &str,
         _sig_ctx: VerificationSignatureContext,
     ) -> Self {
-        Self {
-            pass_name: pass_name.to_string(),
+        Self::new(func, pass_name)
+    }
+
+    /// Accept an unchanged function, refuse every change.
+    pub fn verify(&self, optimized: &crate::Function) -> Result<()> {
+        crate::stats::begin_attempt(&self.pass_name, self.original.name.as_deref());
+        if same_function(&self.original, optimized) {
+            crate::stats::note_unchanged();
+            crate::stats::record_proven();
+            return Ok(());
         }
+        Err(anyhow!(
+            "{}: this build has no solver - optimization rejected (unproven)",
+            self.pass_name
+        ))
     }
 
-    /// Stub verify - always succeeds when verification disabled
-    pub fn verify(&self, _optimized: &crate::Function) -> Result<()> {
-        Ok(())
-    }
-
-    /// Stub verify_or_revert - always returns true when verification disabled
-    pub fn verify_or_revert(&self, _func: &mut crate::Function) -> bool {
-        true
-    }
-
-    /// Stub verify_or_revert_strict — when verification is disabled, there
-    /// is no Z3 model to consult, so we conservatively revert (REQ-5).
-    /// In practice this means hoist-prone passes are no-ops in non-Z3
-    /// builds; they should already be guarded by has_dataflow_unsafe_control_flow.
-    pub fn verify_or_revert_strict(&self, _func: &mut crate::Function) -> bool {
+    /// Keep an unchanged function, restore a changed one. Returns whether
+    /// the function was unchanged.
+    pub fn verify_or_revert(&self, func: &mut crate::Function) -> bool {
+        if self.verify(func).is_ok() {
+            return true;
+        }
+        crate::stats::record_revert(&format!("{}/no-solver", self.pass_name));
+        *func = self.original.clone();
         false
+    }
+
+    /// The same as [`Self::verify_or_revert`].
+    pub fn verify_or_revert_strict(&self, func: &mut crate::Function) -> bool {
+        self.verify_or_revert(func)
+    }
+}
+
+/// True when `optimized` is `original`, which needs no proof.
+#[cfg(not(feature = "verification"))]
+fn same_function(original: &crate::Function, optimized: &crate::Function) -> bool {
+    original.signature == optimized.signature
+        && original.locals == optimized.locals
+        && original.instructions == optimized.instructions
+}
+
+#[cfg(all(test, not(feature = "verification")))]
+mod no_solver_tests {
+    use super::*;
+
+    fn function(wat: &str) -> crate::Function {
+        crate::parse::parse_wat(wat).unwrap().functions.remove(0)
+    }
+
+    #[test]
+    fn a_changed_function_gets_its_original_back() {
+        let original = function("(module (func (result i32) i32.const 1))");
+        let changed = function("(module (func (result i32) i32.const 2))");
+        let validator = TranslationValidator::new(&original, "test");
+        assert!(validator.verify(&original).is_ok());
+        assert!(validator.verify(&changed).is_err());
+        let (mut a, mut b) = (changed.clone(), changed);
+        assert!(!validator.verify_or_revert(&mut a) && same_function(&original, &a));
+        assert!(!validator.verify_or_revert_strict(&mut b) && same_function(&original, &b));
     }
 }
 
