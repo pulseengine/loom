@@ -7092,8 +7092,7 @@ pub mod terms {
 ///
 /// **The LOOM Optimization Pipeline**
 ///
-/// LOOM achieves 80-95% binary size reduction and 0-40% instruction reduction
-/// through a 12-phase pipeline optimized for speed (10-30µs per module).
+/// Measured sizes: `docs/analysis/loom-vs-binaryen.md`.
 ///
 /// ## Quick Start
 ///
@@ -10847,7 +10846,6 @@ pub mod optimize {
     /// The existing DCE pass will then clean up `const; drop` patterns.
     ///
     /// Benefits:
-    /// - 2-5% binary size reduction on typical code
     /// - Reduces unnecessary local variable writes
     /// - Enables further optimizations (dead code elimination)
     fn eliminate_redundant_sets(
@@ -11217,7 +11215,6 @@ pub mod optimize {
     /// Benefits:
     /// - Reduces code duplication
     /// - Enables further optimizations
-    /// - Expected: 5-10% binary size reduction
     pub fn code_folding(module: &mut Module) -> Result<()> {
         // Global types and callee signatures for the validator.
         let verify_ctx = crate::verify::VerificationSignatureContext::from_module(module);
@@ -11608,7 +11605,6 @@ pub mod optimize {
     /// Benefits:
     /// - Reduces redundant computations
     /// - Can enable further optimizations
-    /// - Expected: 3-8% performance improvement
     pub fn loop_invariant_code_motion(module: &mut Module) -> Result<()> {
         // Global types and callee signatures for the validator.
         let verify_ctx = crate::verify::VerificationSignatureContext::from_module(module);
@@ -12367,7 +12363,6 @@ pub mod optimize {
     /// Benefits:
     /// - Smaller code size
     /// - Cleaner control flow
-    /// - Expected: 1-2% binary size reduction
     pub fn remove_unused_branches(module: &mut Module) -> Result<()> {
         // Global types and callee signatures for the validator.
         let verify_ctx = crate::verify::VerificationSignatureContext::from_module(module);
@@ -12495,7 +12490,6 @@ pub mod optimize {
     /// Benefits:
     /// - Fewer instructions
     /// - Simpler constant handling
-    /// - Expected: 1-2% code size reduction
     pub fn optimize_added_constants(module: &mut Module) -> Result<()> {
         // Global types and callee signatures for the validator.
         let verify_ctx = crate::verify::VerificationSignatureContext::from_module(module);
@@ -12656,7 +12650,6 @@ pub mod optimize {
     /// Benefits:
     /// - Fewer local declarations (smaller function preambles)
     /// - Lower indices use smaller LEB128 encoding
-    /// - Expected: 10-15% binary size reduction
     pub fn coalesce_locals(module: &mut Module) -> Result<()> {
         // Global types and callee signatures for the validator.
         let verify_ctx = crate::verify::VerificationSignatureContext::from_module(module);
@@ -15117,8 +15110,6 @@ pub mod optimize {
     /// - Reduce call overhead
     /// - Eliminate parameter passing overhead
     ///
-    /// Benefits 40-50% of typical WebAssembly code.
-    ///
     /// No growth budget: callers that want the output no larger than the
     /// input use [`inline_functions_within_budget`].
     pub fn inline_functions(module: &mut Module) -> Result<()> {
@@ -16134,7 +16125,6 @@ pub mod optimize {
     /// Code Folding and Flattening (Issue #22)
     ///
     /// Eliminates single-use temporary variables and flattens nested blocks.
-    /// Benefits 20-25% of typical code.
     ///
     /// Transformations:
     /// - local.set $tmp (expr); local.get $tmp → expr (if single use)

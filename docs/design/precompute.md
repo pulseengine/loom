@@ -213,9 +213,7 @@ Block Merging → Vacuum → SimplifyLocals
 
 ## Performance Impact
 
-Based on Binaryen benchmarks:
-- **30-40% impact** on codebases with many module-level constants
-- Particularly effective for:
+Applies to modules with constant globals, for example:
   - Configuration constants
   - Debug flags
   - Math constants (PI, E, etc.)

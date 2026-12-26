@@ -44,14 +44,14 @@ import dedup) when input is a fused Component-Model module.
 
 ## Strength Reduction Patterns
 
-| Before | After | Speedup |
-|--------|-------|---------|
-| `x * 2^n` | `x << n` | ~2-3x |
-| `x / 2^n` | `x >> n` | ~2-3x |
-| `x % 2^n` | `x & (2^n - 1)` | ~2-3x |
-| `x | 0` | `x` | - |
-| `x & -1` | `x` | - |
-| `x ^ 0` | `x` | - |
+| Before | After |
+|--------|-------|
+| `x * 2^n` | `x << n` |
+| `x / 2^n` (unsigned) | `x >> n` |
+| `x % 2^n` (unsigned) | `x & (2^n - 1)` |
+| `x | 0` | `x` |
+| `x & -1` | `x` |
+| `x ^ 0` | `x` |
 
 ## Verification
 
@@ -69,7 +69,8 @@ loom optimize input.wasm -o output.wasm --verify
 cargo build --release --no-default-features
 loom optimize input.wasm -o output.wasm
 ```
-- This build can prove no change, so it keeps every changed function as it was and prints a warning
+- This build can prove no change, so each pass takes back its changes to a function, and every run prints a warning
+- Changes to the file as a whole, such as removing unused functions, stay; they are not proven
 - `--verify` always fails
 
 If installing Z3 from scratch:
@@ -88,25 +89,9 @@ cargo build --release --features verification
 - Counterexample generation
 - Slower (~100-500ms)
 
-## Performance Metrics
+## Sizes
 
-### Typical Results
-- **Instruction reduction**: 0-40% (varies by code)
-- **Binary size reduction**: 80-95% (consistent)
-- **Optimization time**: 10-30 µs (very fast)
-- **Parse time**: ~7 µs
-- **Encode time**: ~180 ns
-
-### Best Cases
-- Math-heavy code: 20-40% instruction reduction
-- Lots of constants: High constant folding
-- Repeated computations: CSE shines
-- Small functions: Inlining effective
-
-### Worst Cases
-- Already optimized code: 0% change
-- Complex control flow: Limited LICM
-- Dynamic computation: Few constant folds
+See the [measured sizes](../analysis/loom-vs-binaryen.md#measured-sizes).
 
 ## File Format Support
 
@@ -132,8 +117,9 @@ cargo build --release --features verification
 ### Makefile
 ```makefile
 optimize:
+\t@mkdir -p optimized
 \t@for f in dist/*.wasm; do \\
-\t\tloom optimize $$f -o $$f --stats; \\
+\t\tloom optimize $$f -o optimized/$$(basename $$f) --stats; \\
 \tdone
 ```
 
@@ -141,7 +127,7 @@ optimize:
 ```json
 {
   "scripts": {
-    "optimize": "loom optimize build/app.wasm -o build/app.wasm --stats"
+    "optimize": "loom optimize build/app.wasm -o build/app.opt.wasm --stats"
   }
 }
 ```
@@ -163,14 +149,12 @@ fn main() {
 ```
 Instructions: 24 → 20 (16.7% reduction)
 ```
-- Fewer instructions = faster execution
-- 10-20% is good, 20%+ is excellent
+- An example. Fewer instructions are not always faster
 
 ```
 Binary size: 797 → 92 bytes (88.5% reduction)
 ```
-- Smaller = faster download/parse
-- 80%+ reduction is typical
+- An example. The whole file, including sections that are not code
 
 ```
 Constant folds: 3

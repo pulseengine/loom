@@ -370,9 +370,7 @@ Vacuum → SimplifyLocals → Inlining → [Repeat optimizations]
 
 ## Performance Impact
 
-Based on WebAssembly benchmarks:
-- **40-50% of code** benefits from inlining
-- Particularly effective for:
+Applies to:
   - Accessor/getter functions
   - Small math helpers
   - Wrapper functions

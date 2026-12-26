@@ -8,7 +8,6 @@
 //! ### Phase 1: Core Module Optimization
 //! - Extract core modules from component
 //! - Apply LOOM's 12-phase pipeline to each module
-//! - 80-95% size reduction on module code
 //!
 //! ### Phase 1.5: Full Section Preservation
 //! - Reconstruct complete component structure
@@ -19,7 +18,6 @@
 //! - Type deduplication across component
 //! - Unused import/export elimination
 //! - Canonical function optimization
-//! - Expected impact: Additional 5-15% reduction
 //!
 //! ## Architecture
 //!

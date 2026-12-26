@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to LOOM!
 
+Using AI tools is fine; the same rules apply to every change, see our [AI policy](https://pulseengine.eu/ai-policy/).
+
 ## Development Setup
 
 ### Prerequisites
@@ -97,7 +99,7 @@ wasm-tools validate output.wasm
 
 1. **Fork the repository** and create your branch from `main`
 2. **Make your changes** following the code quality standards
-3. **Add tests** for new functionality
+3. **Add tests** for new functionality. Every fix comes with a test that is red without it
 4. **Update documentation** if needed
 5. **Run pre-commit hooks**: `pre-commit run --all-files`
 6. **Commit your changes** with a descriptive message
@@ -201,6 +203,7 @@ wasm-tools validate /tmp/test.wasm
 ## Getting Help
 
 - **GitHub Issues**: For bugs and feature requests
+- **Security problems**: please report them privately, see our [security policy](https://github.com/pulseengine/.github/blob/main/SECURITY.md)
 - **GitHub Discussions**: For questions and ideas
 - **Pull Requests**: Review open PRs for examples
 

@@ -277,8 +277,6 @@ Constant Folding → Branch Simplification → DCE → Block Merging → Vacuum 
 
 ## Performance Impact
 
-Based on Binaryen benchmarks:
-- **50-60% of code** has redundant local operations
 - **Memory savings** from reduced stack frame size
 - **Better register allocation** in VMs (fewer locals = more efficient)
 

@@ -723,7 +723,8 @@ fn optimize_command(
     if !cfg!(feature = "verification") {
         eprintln!(
             "warning: this loom was built without a solver. It cannot prove a change, \
-             so it keeps every changed function as it was."
+             so each pass takes back its changes to a function. Changes to the file as a whole, \
+             such as removing unused functions, stay and are not proven."
         );
     }
     let written = optimize_and_write(

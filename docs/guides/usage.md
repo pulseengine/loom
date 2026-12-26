@@ -98,8 +98,8 @@ passes run in only one surface):
 ### Advanced Instruction Optimizations
 - **Strength Reduction**: Replaces expensive operations with cheaper equivalents
   - `x * 8` → `x << 3` (multiply to shift)
-  - `x / 4` → `x >> 2` (divide to shift)
-  - `x % 32` → `x & 31` (modulo to bitwise AND)
+  - `x / 4` → `x >> 2` (unsigned divide to shift)
+  - `x % 32` → `x & 31` (unsigned modulo to bitwise AND)
 - **Bitwise Optimizations**:
   - `x | 0` → `x`
   - `x & -1` → `x`
@@ -232,8 +232,8 @@ loom optimize input.wasm -o output.wasm --stats
 ```
 
 Look for:
-- **Instruction count reduction**: Fewer instructions = faster execution
-- **Binary size reduction**: Smaller = faster download/load
+- **Instruction count reduction**: Not a measure of speed
+- **Binary size reduction**: The whole file, including sections that are not code
 - **Constant folds**: More folds = more optimization opportunities
 
 ### 2. Verify Critical Code
@@ -242,6 +242,8 @@ Look for:
 # Always verify safety-critical or production code
 loom optimize production.wasm -o prod.opt.wasm --verify --stats
 ```
+
+If `--verify` fails, the output file has already been written. So don't use the same path for input and output.
 
 ### 3. Benchmark Before and After
 
@@ -298,16 +300,13 @@ loom optimize math.wat -o math.opt.wasm --stats
 
 **Output:**
 ```
-Instructions: 9 → 5 (44.4% reduction)
-Binary size:  156 → 98 bytes (37.2% reduction)
+Instructions: 9 → 7 (22.2% reduction)
+Binary size:  297 → 66 bytes (77.8% reduction)
 Constant folds: 1
-Optimization time: 0 ms
 ```
 
-**What happened:**
-- `x * 8` → `x << 3` (strength reduction)
-- `/ 4` → `>> 2` (strength reduction)
-- `10 + 20` → `30` (constant folding)
+(loom 1.8.0, shortened.) For a `.wat` input the first size is that of the
+text, so this line says nothing about the code.
 
 ### Example 2: Optimizing with Verification
 
@@ -332,19 +331,14 @@ cargo build --release --features verification
 
 **Output:**
 ```
-✓ Parsed in 234µs
-⚡ Optimizing...
-✓ Optimized in 0 ms
+Instructions: 5 → 5 (no change)
 
-🔍 Running verification...
-🔬 Running Z3 SMT verification...
-  ✅ Z3 check passed: every function proven equivalent (return values, globals, memory, traps)
-🧪 Running ISLE property-based verification...
-✓ Verification: 38/38 tests passed
-
-Instructions: 5 → 4 (20.0% reduction)
-Binary size:  120 → 95 bytes (20.8% reduction)
+🔬 Checking every function against its original...
+  1 of 1 functions proven equivalent, 0 removed as unreferenced, 0 not verified, 0 refuted
+  checked 1 of 1 functions in the output
 ```
+
+(loom 1.8.0, shortened.)
 
 ### Example 3: Batch Optimization
 
@@ -381,42 +375,21 @@ jobs:
 
       - name: Optimize WASM modules
         run: |
+          mkdir -p optimized
           for wasm in dist/*.wasm; do
-            ./target/release/loom optimize "$wasm" -o "$wasm" --stats --verify
+            ./target/release/loom optimize "$wasm" -o "optimized/$(basename "$wasm")" --stats --verify
           done
 
       - name: Upload optimized modules
         uses: actions/upload-artifact@v2
         with:
           name: optimized-wasm
-          path: dist/*.wasm
+          path: optimized/*.wasm
 ```
 
-## Benchmark Results
+## Sizes
 
-Based on comprehensive benchmarking:
-
-| Optimization Phase | Average Time | Description |
-|-------------------|-------------|-------------|
-| Constant Folding | 8-11 µs | Fast and effective |
-| Strength Reduction | 10 µs | Consistent performance |
-| CSE | 9-14 µs | Scales with complexity |
-| Function Inlining | 16-18 µs | Moderate overhead |
-| Full Pipeline | 19-28 µs | Complete optimization |
-| Parser | 6.8 µs | Very fast |
-| Encoder | 183 ns | Extremely fast |
-
-### Real-World Results
-
-| Fixture | Instruction Reduction | Binary Size Reduction |
-|---------|---------------------|---------------------|
-| bench_bitops | 16.7% | 88.5% |
-| test_input | 22.2% | 81.6% |
-| fibonacci | 0% | 92.6% |
-| quicksort | varies | 92.5% |
-| game_logic | varies | 92.5% |
-
-**Key Takeaway:** Binary size reductions are consistently excellent (80-93%), while instruction count improvements vary by code complexity.
+See the [measured sizes](../analysis/loom-vs-binaryen.md#measured-sizes).
 
 ## Troubleshooting
 

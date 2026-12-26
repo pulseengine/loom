@@ -284,9 +284,7 @@ pub fn eliminate_common_subexpressions(module: &mut Module) -> Result<()> {
 
 ## Performance Impact
 
-Based on compiler benchmarks:
-- **20-30% of code** has duplicate expressions
-- Particularly common in:
+Duplicate expressions come from:
   - Array indexing: `base + (i * stride)` computed multiple times
   - Macro expansions creating duplicate calculations
   - Hand-written code with repeated computations

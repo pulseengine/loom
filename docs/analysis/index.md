@@ -100,20 +100,9 @@ loom-core/tests/optimization_tests.rs
 
 ---
 
-## Optimization Benefits
+## Sizes
 
-### Individual Pass Estimates
-- Constant folding: 5-10% reduction
-- Strength reduction & algebraic: 2-5%
-- Dead code elimination: 3-8%
-- Local coalescing: 10-15%
-- Function inlining: 5-10%
-- Branch simplification: 2-4%
-
-### Total Expected Reduction
-- **Main pipeline (9 passes): 25-35%**
-- **With optional passes: 35-50%+**
-- **Real-world typical: 35-45%**
+See the [measured sizes](loom-vs-binaryen.md#measured-sizes).
 
 ---
 
@@ -198,8 +187,8 @@ Comments at lines 529-545 explain: Pending proper extractor setup for Value/Valu
 ### Strength Reduction
 ```
 Pattern: x * 8    → x << 3
-Pattern: x / 16   → x >> 4
-Pattern: x % 32   → x & 31
+Pattern: x / 16   → x >> 4   (unsigned)
+Pattern: x % 32   → x & 31   (unsigned)
 ```
 
 ### Self-Operations
@@ -264,7 +253,6 @@ Component optimization is handled separately in:
 
 Three phases:
 1. **Phase 1** (lines 93-207): Extract and optimize core modules
-   - 80-95% module code reduction expected
 
 2. **Phase 1.5** (lines 228-382): Full section preservation
    - Reconstructs component preserving all sections
@@ -315,9 +303,8 @@ This analysis documents **all 13 optimization passes** currently implemented in 
 - **Safety analysis** of critical constraints
 - **TODO/experimental feature** inventory
 - **Component model optimization** details
-- **Expected optimization benefits** with percentages
 
-The optimization pipeline achieves **25-50%+ binary size reduction** on typical WebAssembly modules through a combination of:
+The optimization pipeline combines:
 - Constant folding and algebraic simplifications
 - Strength reduction (mul/div/rem by powers of 2)
 - Dead code elimination

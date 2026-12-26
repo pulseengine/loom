@@ -6,7 +6,6 @@ The Vacuum pass is a final cleanup optimization that removes artifacts left by o
 
 ## Why Vacuum Matters
 
-- **100% of code benefits** - every optimization creates cleanup opportunities
 - Removes nop instructions created by other passes
 - Unwraps trivial blocks (single-instruction wrappers)
 - Simplifies degenerate control flow
@@ -448,7 +447,6 @@ Test on output from block merging to ensure cleanup.
 
 - **Time Complexity**: O(n) - single pass
 - **Space Complexity**: O(n) - rebuilding instruction tree
-- **Expected Reduction**: 5-10% instruction count reduction
 - **Impact**: Cleaner output, easier debugging, smaller binaries
 
 ## Implementation Notes

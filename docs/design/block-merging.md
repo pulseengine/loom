@@ -6,7 +6,6 @@ Block merging combines sequential basic blocks that have no branches between the
 
 ## Why Block Merging Matters
 
-- **25-35%** of code has mergeable blocks (especially after DCE/branch simplification)
 - Reduces CFG complexity → faster interpreter execution
 - Improves instruction cache locality
 - Reduces block overhead in WebAssembly engines
@@ -422,7 +421,6 @@ Phase 2/3 would handle this.
 
 - **Time Complexity**: O(n) - single recursive pass
 - **Space Complexity**: O(n) - rebuilding instruction tree
-- **Expected Reduction**: 10-20% reduction in block count
 - **Cascading Effect**: Enables further optimizations by reducing structure
 
 ## Future Enhancements

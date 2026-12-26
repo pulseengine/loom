@@ -2,7 +2,7 @@
 
 ## Overview
 
-Dead Code Elimination removes unreachable and unused code that doesn't affect program output. This is one of the highest-impact optimizations, affecting 60-70% of real-world code.
+Dead Code Elimination removes unreachable and unused code that doesn't affect program output.
 
 ## Types of Dead Code in WebAssembly
 
