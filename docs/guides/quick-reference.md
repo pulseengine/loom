@@ -69,7 +69,8 @@ loom optimize input.wasm -o output.wasm --verify
 cargo build --release --no-default-features
 loom optimize input.wasm -o output.wasm
 ```
-- This build can prove no change, so it keeps every changed function as it was and prints a warning
+- This build can prove no change, so each pass takes back its changes to a function, and every run prints a warning
+- Changes to the file as a whole, such as removing unused functions, stay; they are not proven
 - `--verify` always fails
 
 If installing Z3 from scratch:

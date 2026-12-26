@@ -1,8 +1,11 @@
 # loom and wasm-opt
 
-Both read a WebAssembly file and write a shorter one. loom checks each change
-and restores the original function when it can't prove the change. wasm-opt
-does not prove its changes, and it makes files smaller than loom does.
+Both read a WebAssembly file and write a shorter one. After each pass, loom
+compares every changed function with the one before and restores it when it
+can't prove the change; [the trust ledger](../../safety/VALIDATOR_TRUST_LEDGER.txt)
+lists the exceptions. Changes to the file as a whole, such as removing unused
+functions, are checked for being valid WebAssembly, not proven. wasm-opt does
+not prove its changes, and it makes files smaller than loom does.
 
 ## Measured sizes
 
@@ -34,9 +37,8 @@ tool's output was run for this table.
 ## Which one to use
 
 - For the smallest file, use wasm-opt.
-- For a file whose every kept change was checked, use loom, with `--verify`.
-  [The trust ledger](../../safety/VALIDATOR_TRUST_LEDGER.txt) lists what that
-  check does not cover.
+- For proofs of the changes to functions, with the limits above, use loom with
+  `--verify`.
 - loom reads components. wasm-opt 116 refused
   `loom-core/tests/component_fixtures/calc.component.wasm`.
 
