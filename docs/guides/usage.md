@@ -243,6 +243,8 @@ Look for:
 loom optimize production.wasm -o prod.opt.wasm --verify --stats
 ```
 
+If `--verify` fails, the output file has already been written. So don't use the same path for input and output.
+
 ### 3. Benchmark Before and After
 
 ```bash
@@ -373,15 +375,16 @@ jobs:
 
       - name: Optimize WASM modules
         run: |
+          mkdir -p optimized
           for wasm in dist/*.wasm; do
-            ./target/release/loom optimize "$wasm" -o "$wasm" --stats --verify
+            ./target/release/loom optimize "$wasm" -o "optimized/$(basename "$wasm")" --stats --verify
           done
 
       - name: Upload optimized modules
         uses: actions/upload-artifact@v2
         with:
           name: optimized-wasm
-          path: dist/*.wasm
+          path: optimized/*.wasm
 ```
 
 ## Sizes

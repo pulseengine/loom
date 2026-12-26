@@ -117,8 +117,9 @@ See the [measured sizes](../analysis/loom-vs-binaryen.md#measured-sizes).
 ### Makefile
 ```makefile
 optimize:
+\t@mkdir -p optimized
 \t@for f in dist/*.wasm; do \\
-\t\tloom optimize $$f -o $$f --stats; \\
+\t\tloom optimize $$f -o optimized/$$(basename $$f) --stats; \\
 \tdone
 ```
 
@@ -126,7 +127,7 @@ optimize:
 ```json
 {
   "scripts": {
-    "optimize": "loom optimize build/app.wasm -o build/app.wasm --stats"
+    "optimize": "loom optimize build/app.wasm -o build/app.opt.wasm --stats"
   }
 }
 ```
