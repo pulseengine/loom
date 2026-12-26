@@ -99,8 +99,8 @@ LOOM is a WebAssembly optimizer built around three core principles:
 │  ┌─────────────────────────────────────────────────────────┐  │
 │  │  Phase 5: Advanced (Strength Reduction)                 │  │
 │  │  - x * 8 → x << 3                                      │  │
-│  │  - x / 4 → x >> 2                                      │  │
-│  │  - x % 32 → x & 31                                     │  │
+│  │  - x / 4 → x >> 2 (unsigned)                           │  │
+│  │  - x % 32 → x & 31 (unsigned)                          │  │
 │  └─────────────────────────────────────────────────────────┘  │
 │                           │                                     │
 │                           ▼                                     │
@@ -312,14 +312,14 @@ match (op, const_val) {
         instructions.push(Instruction::I32Shl);
     }
 
-    // Division by power of 2 → Shift right
+    // Unsigned division by power of 2 → Shift right
     (Instruction::I32DivU, n) if n.is_power_of_two() => {
         // x / 4 → x >> 2
         instructions.push(Instruction::I32Const(n.trailing_zeros() as i32));
         instructions.push(Instruction::I32ShrU);
     }
 
-    // Modulo by power of 2 → Bitwise AND
+    // Unsigned modulo by power of 2 → Bitwise AND
     (Instruction::I32RemU, n) if n.is_power_of_two() => {
         // x % 32 → x & 31
         instructions.push(Instruction::I32Const(n - 1));

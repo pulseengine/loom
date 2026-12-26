@@ -187,8 +187,8 @@ Comments at lines 529-545 explain: Pending proper extractor setup for Value/Valu
 ### Strength Reduction
 ```
 Pattern: x * 8    → x << 3
-Pattern: x / 16   → x >> 4
-Pattern: x % 32   → x & 31
+Pattern: x / 16   → x >> 4   (unsigned)
+Pattern: x % 32   → x & 31   (unsigned)
 ```
 
 ### Self-Operations

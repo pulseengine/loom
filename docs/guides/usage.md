@@ -98,8 +98,8 @@ passes run in only one surface):
 ### Advanced Instruction Optimizations
 - **Strength Reduction**: Replaces expensive operations with cheaper equivalents
   - `x * 8` → `x << 3` (multiply to shift)
-  - `x / 4` → `x >> 2` (divide to shift)
-  - `x % 32` → `x & 31` (modulo to bitwise AND)
+  - `x / 4` → `x >> 2` (unsigned divide to shift)
+  - `x % 32` → `x & 31` (unsigned modulo to bitwise AND)
 - **Bitwise Optimizations**:
   - `x | 0` → `x`
   - `x & -1` → `x`

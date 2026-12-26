@@ -47,8 +47,8 @@ import dedup) when input is a fused Component-Model module.
 | Before | After |
 |--------|-------|
 | `x * 2^n` | `x << n` |
-| `x / 2^n` | `x >> n` |
-| `x % 2^n` | `x & (2^n - 1)` |
+| `x / 2^n` (unsigned) | `x >> n` |
+| `x % 2^n` (unsigned) | `x & (2^n - 1)` |
 | `x | 0` | `x` |
 | `x & -1` | `x` |
 | `x ^ 0` | `x` |
